@@ -167,7 +167,13 @@ def main():
     p.add_argument("--players", type=int, default=6, choices=range(2, 10), metavar="2-9")
     p.add_argument("--seconds", type=float, default=60, help="time spent improving; 0 only scores (default 60)")
     p.add_argument("--hands", type=int, default=200000, help="hands in the final score (default 200000)")
+    p = sub.add_parser("web", help="use everything from a page in your browser")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--no-open", action="store_true", help="don't open the browser")
     a = ap.parse_args()
+    if a.cmd == "web":
+        from .web import serve
+        return serve(a.port, not a.no_open)
     if a.cmd == "arena":
         if a.hands < 1000 or not a.seconds >= 0:
             ap.error("--hands must be at least 1000 and --seconds at least 0")

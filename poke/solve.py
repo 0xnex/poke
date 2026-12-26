@@ -124,6 +124,15 @@ def cache_path(name, job, accuracy):
     return CACHE / f"{name}-{key}.json"
 
 
+def cached(name, h, accuracy):
+    """(the kept result or None, why the hand can't be solved or None), without solving."""
+    job = make_jobs([(name, h)])[0]
+    if "skip" in job:
+        return None, job["skip"]
+    kept = cache_path(name, job, accuracy)
+    return (json.loads(kept.read_text()) if kept.exists() else None), None
+
+
 def solve_all(named_hands, accuracy, say=print):
     """Yield (name, hand, result or None, why not). Solved hands are kept in solved/."""
     jobs = make_jobs(named_hands)

@@ -329,5 +329,5 @@ def _replay(h):
     elif len(alive) > 1 and len(h.board) < 5:
         raise HandError("the hand isn't finished: add the remaining streets "
                         "(after an all-in, write e.g. 'turn 7c:' with no actions)")
-    if not h.decisions:
+    if not h.decisions and len(alive) > 1:  # winning the blinds unopposed is a real hand
         raise HandError(f"no actions found for hero ({h.hero})")

@@ -5,6 +5,7 @@ It isn't for use during play: Replay Poker's terms (6.2.3) ban AI tools in play.
 
 Needs Python 3.9+, nothing to install. Run from this folder:
 
+    python3 -m poke web                       # do all of this from a page in your browser
     python3 -m poke new                       # type in a hand, save and review it
     python3 -m poke review hands/example.txt  # review hand files
     python3 -m poke stats                     # results by seat, repeated mistakes
