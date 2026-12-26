@@ -242,6 +242,8 @@ class Handler(BaseHTTPRequestHandler):
                 return {"name": save(str(body["text"]), body.get("name"))}
             if self.path == "/api/deal":
                 return ROOM.deal(body["table"])
+            if self.path == "/api/hint":
+                return ROOM.hint(body["game"], body["step"])
             if self.path == "/api/act":
                 return ROOM.act(body["game"], body["step"], body["act"])
             if self.path == "/api/solve":

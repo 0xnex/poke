@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import arena
-from .cards import DECK, fmt, show
+from .cards import DECK, fmt, rank, show
 from .hand import parse
 from .profile import STATS, observe
 
@@ -104,14 +104,14 @@ class Game:
         self.table, self.hero = table, hero
         self.id = str(time.time_ns())
         self.deal = arena.Deal(secrets.randbits(60) if seed is None else seed, N)
-        self.acts = []
+        self.acts, self.helped = [], False
         self.advance()
 
     def style(self, seat):
         return LINEUPS[self.table][(seat - self.hero) % N - 1]
 
     def advance(self):
-        self.events, self.moves, self.see, self.net = [], [], None, None
+        self.events, self.moves, self.views, self.see, self.net = [], [], [], None, None
         mine = iter(self.acts)
 
         def me(v):
@@ -121,6 +121,7 @@ class Game:
 
         def noted(bot, seat):
             def act(v):
+                self.views.append(v)
                 to = bot(v)
                 self.moves.append([seat, to])
                 return to
@@ -200,7 +201,18 @@ class Game:
 
     def record(self):
         return {"id": self.id, "table": self.table, "hero": self.hero, "holes": self.deal.holes,
-                "board": self.deal.board, "moves": self.moves, "net": self.net[self.hero], "text": self.text()}
+                "board": self.deal.board, "moves": self.moves, "net": self.net[self.hero], "text": self.text(),
+                "helped": self.helped}
+
+    def question(self):
+        """What a suggestion may use: your cards, the visible board and the actions so far."""
+        views = []
+        for v in self.views:
+            v = copy(v)
+            v.deal = v.luck = None  # these hold the hidden cards and the bots' private luck
+            views.append(v)
+        return {"table": self.table, "hero": self.hero, "cards": self.deal.holes[self.hero], "board": self.board(),
+                "views": views, "moves": [list(m) for m in self.moves]}
 
     def view(self):
         """Everything you may see, and nothing you may not."""
@@ -368,7 +380,8 @@ def price(hero, cards, board, views, moves, k, did, policy, rng, samples=SAMPLES
     if min(map(len, pools.values())) < 20:
         return row  # a bot did something too unusual to work backwards from
     options, mine = _options(v, did)
-    order, rows = sorted(pools, key=lambda i: len(pools[i])), []
+    order, rows, won = sorted(pools, key=lambda i: len(pools[i])), [], 0.0
+    live = [i for i in pools if [i, None] not in [list(m) for m in moves[:k]]]
     for _ in range(20 * samples):
         if len(rows) == samples:
             break
@@ -387,12 +400,15 @@ def price(hero, cards, board, views, moves, k, did, policy, rng, samples=SAMPLES
         rng.shuffle(left)
         need = 5 - len(board)
         deal = _deal(hands, board + left[:need], left[need:], luck)
+        full = deal.board
+        mine_, best_ = rank(cards + full), [rank(hands[i] + full) for i in live]
+        won += mine_ >= max(best_) and 1 / (1 + best_.count(mine_))
         rows.append([arena.play(deal, _scripted(moves, k, o, policy))[hero] for o in options])
     if len(rows) < samples:
         return row
     loss, se, best = _loss(rows, mine)
     means = [sum(r[j] for r in rows) / len(rows) for j in range(len(options))]
-    row.update(loss=loss, se=se, best=[_kind(options[best]), options[best] and options[best] * CHIPS],
+    row.update(loss=loss, se=se, win=won / len(rows), best=[_kind(options[best]), options[best] and options[best] * CHIPS],
                options=[{"kind": _kind(o), "to": o and o * CHIPS, "behind": max(means) - m, "mine": j == mine}
                         for j, (o, m) in enumerate(zip(options, means))])
     return row
@@ -419,6 +435,12 @@ def grade(rec, samples=SAMPLES):
     return {"id": rec["id"], "version": VERSION, "decisions": [
         price(hero, holes[hero], board[:views[k].street and views[k].street + 2], views, moves, k, did, policy, rng, samples)
         for k, (seat, did) in enumerate(moves) if seat == hero]}
+
+
+def suggest(q, samples=400):
+    """The model's choice for a hand in progress at the practice table."""
+    policy, rng = policies(q["table"], q["hero"]), random.Random(repr(q["cards"] + q["board"] + q["moves"]))
+    return price(q["hero"], q["cards"], q["board"], q["views"], q["moves"], len(q["moves"]), 0, policy, rng, samples)
 
 
 # ---------------------------------------------------------------- your style
@@ -480,7 +502,8 @@ def style_name(stats):
 
 
 def report(records, grades, coach):
-    stats = {k: [0, 0] for k in STATS}
+    stats, everything = {k: [0, 0] for k in STATS}, len(records)
+    records = [r for r in records if not r.get("helped")]  # those show the model's style, not yours
     for r in records:
         h = parse(r["text"])
         for seat, stat, did in observe(h):
@@ -492,7 +515,7 @@ def report(records, grades, coach):
     by_id = {r["id"]: r for r in records}
     priced = [(d, g["id"]) for g in graded for d in g["decisions"] if d["loss"] is not None]
     worst = sorted((x for x in priced if x[0]["loss"] > max(.5, 1.96 * x[0]["se"])), key=lambda x: -x[0]["loss"])[:5]
-    out = {"hands": n, "graded": len(graded), "enough": ENOUGH, "net": total, "rate": None, "cost": None,
+    out = {"hands": n, "helped": everything - n, "graded": len(graded), "enough": ENOUGH, "net": total, "rate": None, "cost": None,
            "style": style_name(stats) if n >= ENOUGH else None, "leaks": leaks(graded),
            "stats": [{"label": label, "done": stats[k][0], "chances": stats[k][1], "coach": coach[k]}
                      for k, (label, _) in STATS.items()],
@@ -602,6 +625,14 @@ class Room:
             self.game.act(what)
             self._finish()
         return self.state()
+
+    def hint(self, game, step):
+        with self.lock:
+            if not self.game or self.game.id != game or len(self.game.acts) != step or self.game.see is None:
+                raise Illegal("The hand has moved on.")
+            self.game.helped = True
+            future = self.pool.submit(suggest, self.game.question())
+        return future.result(timeout=30)
 
     def report(self):
         if not self.open():

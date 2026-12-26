@@ -85,6 +85,28 @@ class Practice(unittest.TestCase):
         trash = hand("7c2d", "fold")
         self.assertLess(trash["loss"], 1.96 * trash["se"] + .2)
 
+    def test_suggestions_use_only_what_you_see(self):
+        def pending(seed):
+            g = practice.Game("mixed", 3, seed)
+            while g.see and g.see.street < 1:
+                g.act("call")
+            return g
+        g = next(g for g in map(pending, range(100)) if g.see)
+        first = practice.suggest(g.question(), 60)
+        self.assertTrue(all(v.deal is None and v.luck is None for v in g.question()["views"]))
+        for i in range(6):
+            if i != g.hero:
+                g.deal.holes[i] = [0, 1]  # the answer must not depend on the hidden cards
+        g.deal.board[3:] = [2, 3]
+        self.assertEqual(practice.suggest(g.question(), 60), first)
+        self.assertTrue(0 <= first["win"] <= 1)
+
+    def test_helped_hands_are_left_out(self):
+        g = play_out(1, random.Random(1))
+        coach = {k: .2 for k in practice.STATS}
+        r = practice.report([g.record(), dict(g.record(), id="2", helped=True)], {}, coach)
+        self.assertEqual((r["hands"], r["helped"]), (1, 1))
+
     def test_unbiased_when_options_are_equal(self):
         rng, total = random.Random(3), 0
         for _ in range(400):

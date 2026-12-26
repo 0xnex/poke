@@ -69,6 +69,9 @@ that fit what the bots did, tries each option, and lets a simple coach finish th
 your habits, your repeated mistakes and what they cost. Practice hands stay in `practice/`, apart from the
 real hands in `hands/`.
 
+Tick **Show suggestions** to see the model's choice on each turn at this practice table. Those hands are left
+out of **My style**. There is no suggestion mode for games against people, on purpose.
+
 The bots never adapt, and their bluffing is partly assumed, so the grades say what works against them.
 
 ## Open the page from your other devices

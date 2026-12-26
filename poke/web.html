@@ -381,7 +381,7 @@ async function showArena() {
 }
 
 // ------------------------------------------------------------ practice
-const P = { table: 'mixed' };
+const P = { table: 'mixed', help: false };
 const TABLES = { mixed: 'Mixed: 3 loose, 1 tight, 1 wild', loose: 'Five loose players', tight: 'Five tight players' };
 const did = (o, owed) => o[0] === 'raise' ? `${owed ? 'raise to' : 'bet'} ${chips(o[1])}` : o[0] === 'call' && !owed ? 'check' : o[0];
 const verdict = d => d.loss == null ? ['soft', 'Not graded: a bot did something too unusual.'] : d.loss <= Math.max(.25, 1.96 * d.se) || String(d.best) === String(d.did)
@@ -409,6 +409,25 @@ async function showPlay() {
     try { const s = await api('play'); if (here() && !busy) draw(s); } catch { again(); }
   }, 1000);
   const pickTable = () => el('select', { 'aria-label': 'Table', onchange: e => { P.table = e.target.value; } }, Object.entries(TABLES).map(([k, t]) => el('option', { value: k, selected: P.table === k }, t)));
+  const tip = el('div', { cls: 'gap', role: 'status' });
+  let asked = '';
+  async function advise() {
+    const g = state.game, key = `${g.id}/${g.step}`;
+    if (!P.help || !g.turn) { tip.replaceChildren(); asked = ''; return; }
+    if (asked === key) return;
+    asked = key;
+    tip.replaceChildren(el('p', { cls: 'soft' }, 'Thinking…'));
+    let words;
+    try {
+      const d = await api('hint', { game: g.id, step: g.step }), need = d.owed ? d.owed / (d.pot + d.owed) : null;
+      words = d.loss == null ? [el('p', { cls: 'soft' }, 'No suggestion: a bot did something too unusual.')]
+        : [el('p', { style: 'font-size:1.15rem' }, 'Model: ', el('b', { cls: 'good' }, cap(did(d.best, d.owed))), d.best[1] ? el('span', { cls: 'soft' }, ` (${chips(d.best[1] / 2)} bb)`) : null),
+          el('p', {}, `You win about ${pct(d.win)} at showdown if everyone still in stays.${need ? ` A call needs ${pct(need)}.` : ''}`),
+          el('p', { cls: 'soft' }, d.options.map(o => `${cap(did([o.kind, o.to], d.owed))} ${o.behind < .05 ? 'best' : `−${o.behind.toFixed(1)} bb`}`).join(' · '))];
+    } catch (e) { words = [el('p', { cls: 'bad' }, e.message)]; }
+    if (asked === key) tip.replaceChildren(...words);
+  }
+  const helper = () => el('label', { cls: 'row', style: 'margin-left:auto' }, el('input', { type: 'checkbox', checked: P.help, style: 'min-height:0', onchange: e => { P.help = e.target.checked; advise(); } }), 'Show suggestions');
   function draw(s) {
     state = s;
     const g = s.game;
@@ -429,17 +448,18 @@ async function showPlay() {
         .map(([w, x]) => [w, Math.round(x)]).filter(([, x], i, all) => x >= t.min && x < t.max && all.findIndex(y => y[1] === x) === i);
       const size = el('input', { type: 'number', step: 1, min: t.min, max: t.max, 'aria-label': `${verb}, chips`, style: 'width:6.5rem', onkeydown: e => { if (e.key === 'Enter') own(); } });
       const own = () => { if (size.value === '') { err.textContent = 'Enter an amount first.'; return; } act(+size.value); };
-      parts.push(el('div', { cls: 'panel gap' }, el('div', { cls: 'row' }, t.owed > 0 && btn('Fold', () => act('fold')), btn(t.owed > 0 ? `Call ${chips(t.owed)}` : 'Check', () => act('call'), { cls: 'go' })),
+      parts.push(el('div', { cls: 'panel gap' }, el('div', { cls: 'row' }, t.owed > 0 && btn('Fold', () => act('fold')), btn(t.owed > 0 ? `Call ${chips(t.owed)}` : 'Check', () => act('call'), { cls: 'go' }), helper()),
         t.max && el('div', { cls: 'row gap' }, el('span', {}, verb), quick.map(([w, x]) => btn(`${x} (${w})`, () => act(x))), btn(`All-in ${chips(t.max)}`, () => act(t.max)), size, btn(t.current ? 'Raise' : 'Bet', own)),
-        t.max && el('p', { cls: 'soft', style: 'font-size:.9rem' }, 'A bet over 85% of your chips goes all-in.')));
+        t.max && el('p', { cls: 'soft', style: 'font-size:.9rem' }, 'A bet over 85% of your chips goes all-in.'), tip));
     } else {
-      parts.push(el('div', { cls: 'panel gap' }, el('div', { cls: 'row' }, el('b', { style: 'margin-right:auto', role: 'status' }, me.net > 0 ? `You won ${chips(me.net)}` : me.net < 0 ? `You lost ${chips(-me.net)}` : 'You broke even'), pickTable(), btn('Next hand', deal, { cls: 'go' })),
+      parts.push(el('div', { cls: 'panel gap' }, el('div', { cls: 'row' }, el('b', { style: 'margin-right:auto', role: 'status' }, me.net > 0 ? `You won ${chips(me.net)}` : me.net < 0 ? `You lost ${chips(-me.net)}` : 'You broke even'), helper(), pickTable(), btn('Next hand', deal, { cls: 'go' })),
         s.grade ? (s.grade.decisions.length ? s.grade.decisions.map(graded) : el('p', { cls: 'soft' }, 'Everyone folded to you, so there was nothing to decide.')) : el('p', { cls: 'soft gap' }, 'Grading your decisions…')));
       if (!s.grade) again();
     }
     parts.push(el('ul', { cls: 'log' }, g.log.map(l => el('li', {}, el('b', {}, cap(l.street)), ' ', l.cards.map(card), ' ', l.acts.join(', ') || 'no betting'))),
       el('p', { cls: 'soft' }, `${s.hands} hand${s.hands === 1 ? '' : 's'} played, ${signed(s.net / 2)} bb. `, el('a', { href: '#style', cls: 'linkish' }, 'See your style')));
     box.replaceChildren(...clean(parts));
+    advise();
   }
   draw(await api('play'));
   if (!state.ready) setTimeout(() => { if (here()) again(); }, 0);
@@ -449,9 +469,10 @@ async function showStyle() {
   const r = await api('style');
   if (!r.ready) { setTimeout(() => { if (location.hash === '#style') route(); }, 1500); return [el('h1', {}, 'Your style'), el('p', { cls: r.error ? 'bad' : 'soft' }, r.error || 'Getting ready…')]; }
   const head = el('div', { cls: 'row' }, el('h1', { style: 'margin-right:auto' }, 'Your style'), btn('Play', () => { location.hash = 'play'; }, { cls: 'go' }));
-  if (!r.hands) return [head, el('p', {}, 'Play some hands first. A style shows after about 30 hands, and is steadier after a few hundred.')];
+  const aided = r.helped ? el('p', { cls: 'soft' }, `${r.helped} hand${r.helped === 1 ? '' : 's'} played with suggestions ${r.helped === 1 ? 'isn’t' : 'aren’t'} counted here.`) : null;
+  if (!r.hands) return [head, aided, el('p', {}, 'Play some hands first. A style shows after about 30 hands, and is steadier after a few hundred.')];
   const pm = x => x ? `${signed(x[0], 0)} ± ${x[1].toFixed(0)}` : '–';
-  return [head, el('p', { cls: 'soft' }, `${r.hands} hands played${r.graded < r.hands ? `, ${r.graded} graded so far` : ''}.`),
+  return [head, el('p', { cls: 'soft' }, `${r.hands} hands played${r.graded < r.hands ? `, ${r.graded} graded so far` : ''}.`), aided,
     el('div', { cls: 'panel gap' }, el('div', { cls: 'big' }, r.style ? r.style.join(', ') : `${r.enough - r.hands} more hands to go`),
       el('p', {}, r.cost ? `Your decisions cost about ${r.cost[0].toFixed(0)} ± ${r.cost[1].toFixed(0)} bb per 100 hands compared with the best option found.` : 'No graded hands yet.'),
       el('p', { cls: 'soft' }, `Your result is ${pm(r.rate)} bb per 100 hands. Over this few hands that is mostly luck, so watch the cost of your decisions instead.`)),
