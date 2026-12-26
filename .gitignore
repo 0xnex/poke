@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.DS_Store
+.claude/
+# Your own hands stay private; only the example is shared.
+hands/*
+!hands/example.txt

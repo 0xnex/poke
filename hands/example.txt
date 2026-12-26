@@ -1,0 +1,14 @@
+# Made-up example. Not counted in stats (only hand-*.txt files are).
+blinds: 1/2
+seats: CO=200, BTN=200, SB=200, BB=200
+hero: BTN AhJh
+preflop: CO raise 6, BTN call, SB fold, BB fold
+flop Jc 8h 3d: CO bet 10, BTN call
+turn 2s: CO bet 25, BTN call
+river Kc: CO bet 80, BTN call
+# Your read on a player. Add a street to narrow it there.
+range CO: 22+, A2s+, KTs+, QTs+, JTs, ATo+, KJo+
+range CO river: JJ, 88, 33, KK, AA, AKs, AKo, KJs, QTs
+shows: CO AsKd
+result: -121
+notes: Big river bet. Was I beating any value hands?
