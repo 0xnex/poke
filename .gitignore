@@ -5,3 +5,4 @@ __pycache__/
 # Your own hands stay private; only the example is shared.
 hands/*
 !hands/example.txt
+exports/

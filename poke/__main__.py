@@ -4,7 +4,9 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
+from .export import to_history
 from .hand import HandError, parse
+from .profile import build, report as profile_report
 from .review import report, review
 
 HANDS = Path(__file__).resolve().parent.parent / "hands"
@@ -12,6 +14,7 @@ PROMPTS = [
     ("blinds", "Blinds (1/2)"),
     ("ante", "Ante (blank for none)"),
     ("seats", "Seats and starting stacks (CO=200, BTN=200, SB=200, BB=200)"),
+    ("players", "Player names by seat (CO=joe, BB=fish22; blank for none)"),
     ("hero", "Your seat and cards (BTN AhKd)"),
     ("preflop", "Preflop actions (CO raise 6, BTN call, SB fold, BB fold)"),
     ("flop", "Flop cards"), ("turn", "Turn card"), ("river", "River card"),
@@ -66,15 +69,36 @@ def review_files(files):
     return bad
 
 
+def load(files):
+    """Yield (path, hand); files that can't be read are reported and skipped."""
+    for f in map(Path, files or sorted(HANDS.glob("hand-*.txt"))):
+        try:
+            yield f, parse(f.read_text())
+        except (HandError, OSError) as e:
+            print(f"skipped {f.name}: {e}", file=sys.stderr)
+
+
+def export(files, out):
+    blocks = [to_history(h, f.stem) for f, h in load(files)]
+    if not blocks:
+        print("Nothing to export.")
+        return 1
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n\n".join(blocks) + "\n")
+    print(f"Exported {len(blocks)} hands to {out.resolve()}\nLoad it in GTOpen's My Hands tab.")
+    return 0
+
+
+def profile(files, player):
+    print(profile_report(build(h for _, h in load(files)), player))
+    return 0
+
+
 def stats():
     seats, leaks = defaultdict(lambda: [0, 0.0]), defaultdict(int)
     count = 0
-    for f in sorted(HANDS.glob("hand-*.txt")):
-        try:
-            h = parse(f.read_text())
-        except HandError as e:
-            print(f"skipped {f.name}: {e}")
-            continue
+    for _, h in load(None):
         count += 1
         seats[h.hero][0] += 1
         seats[h.hero][1] += h.result / h.blinds[1]
@@ -101,7 +125,17 @@ def main():
     sub.add_parser("new", help="type in a finished hand, save it and review it")
     sub.add_parser("review", help="review hand files").add_argument("files", nargs="+")
     sub.add_parser("stats", help="results by seat and repeated mistakes")
+    p = sub.add_parser("export", help="write hands as a hand history GTOpen can read")
+    p.add_argument("files", nargs="*", help="default: every saved hand")
+    p.add_argument("-o", "--out", default=str(HANDS.parent / "exports" / "gtopen.txt"))
+    p = sub.add_parser("profile", help="how your opponents play, learned from saved hands")
+    p.add_argument("files", nargs="*", help="default: every saved hand")
+    p.add_argument("--player", help="only this player")
     a = ap.parse_args()
+    if a.cmd == "export":
+        return export(a.files, a.out)
+    if a.cmd == "profile":
+        return profile(a.files, a.player)
     try:
         return new() if a.cmd == "new" else stats() if a.cmd == "stats" else review_files(a.files)
     except (KeyboardInterrupt, EOFError):

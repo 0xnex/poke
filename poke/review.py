@@ -1,5 +1,5 @@
 """Judge each hero decision in a finished hand."""
-from .cards import equity, parse_range, show
+from .cards import equity, fmt, parse_range, show
 
 # Starting assumptions, on the loose side. Override with 'range SEAT: ...' lines.
 DEFAULTS = {
@@ -80,15 +80,15 @@ def review(h):
 
 def report(h):
     bb = h.blinds[1]
-    lines = [f"{h.hero} with {show(h.cards)}   result {h.result:+g} ({h.result / bb:+.1f} bb)"]
+    lines = [f"{h.hero} with {show(h.cards)}   result {'+' if h.result > 0 else ''}{fmt(h.result)} ({h.result / bb:+.1f} bb)"]
     assumed = {}
     for d, j in review(h):
-        act = f"{d.action} to {d.raise_to:g}" if d.action == "raise" else (
-            f"{d.action} {d.amount:g}" if d.amount else d.action)
+        act = f"{d.action} to {fmt(d.raise_to)}" if d.action == "raise" else (
+            f"{d.action} {fmt(d.amount)}" if d.amount else d.action)
         lines += ["", f"{'!!' if j['flag'] else '  '} {d.street.upper()} {show(d.board)}".rstrip() + f"  ->  {act}"]
-        facts = [f"pot {d.pot:g}"]
+        facts = [f"pot {fmt(d.pot)}"]
         if d.to_call:
-            facts.append(f"to call {d.to_call:g}")
+            facts.append(f"to call {fmt(d.to_call)}")
             facts.append(f"need {j['need']:.0%}")
         if j["equity"] is not None:
             facts.append(f"equity {j['equity']:.0%} vs {', '.join(d.opponents)}")

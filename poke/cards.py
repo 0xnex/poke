@@ -25,6 +25,11 @@ def show(cards):
     return " ".join(RANKS[c >> 2] + SUITS[c & 3] for c in cards)
 
 
+def fmt(x):
+    """Chips without rounding or exponents: 6, 2.5, 1250000."""
+    return f"{x:.2f}".rstrip("0").rstrip(".")
+
+
 def _straight(mask):
     """Highest card of a straight in a rank bitmask, or -1."""
     for hi in range(12, 3, -1):

@@ -1,10 +1,13 @@
 """Parse a finished hand from text and replay the betting."""
 import re
+from collections import namedtuple
 from dataclasses import dataclass, field
 
-from .cards import parse_cards, parse_range
+from .cards import fmt, parse_cards, parse_range
 
 STREETS = ("preflop", "flop", "turn", "river")
+SEATS = ("UTG", "UTG1", "UTG2", "MP", "LJ", "HJ", "CO", "BTN", "SB", "BB")  # preflop order
+SEAT_ALIASES = {"UTG+1": "UTG1", "UTG+2": "UTG2", "BU": "BTN", "BUTTON": "BTN"}
 ALIASES = {"f": "fold", "x": "check", "k": "check", "c": "call", "b": "bet", "r": "raise",
            "a": "allin", "all-in": "allin", "folds": "fold", "checks": "check",
            "calls": "call", "bets": "bet", "raises": "raise"}
@@ -12,6 +15,19 @@ ALIASES = {"f": "fold", "x": "check", "k": "check", "c": "call", "b": "bet", "r"
 
 class HandError(ValueError):
     pass
+
+
+# One action. add: chips put in; to: total in on this street afterwards; owed: what a
+# call cost; level: bets and raises made on the street before it (blinds don't count).
+Event = namedtuple("Event", "street seat verb add to owed level allin")
+
+
+def seat_name(text):
+    name = text.strip().upper()
+    name = SEAT_ALIASES.get(name, name)
+    if name not in SEATS:
+        raise HandError(f"unknown seat {text.strip()!r}: use {', '.join(SEATS)}")
+    return name
 
 
 @dataclass
@@ -42,6 +58,10 @@ class Hand:
     notes: str = ""
     decisions: list = field(default_factory=list)
     preflop_role: dict = field(default_factory=dict)
+    players: dict = field(default_factory=dict)  # seat -> your name for the player
+    events: list = field(default_factory=list)
+    invested: dict = field(default_factory=dict)
+    alive: list = field(default_factory=list)    # seats still in at the end
 
 
 def _num(text, what):
@@ -66,7 +86,7 @@ def _parse_actions(text, street):
             if len(nums) != 1:
                 raise HandError(f"{street}: {item!r} needs one amount (raises are the total 'raise to')")
             amount = _num(nums[0], street)
-        out.append((parts[0].upper(), verb, amount))
+        out.append((seat_name(parts[0]), verb, amount))
     return out
 
 
@@ -92,15 +112,24 @@ def parse(text):
                 h.ante = _num(val, "ante")
             elif name == "hero":
                 seat, _, cards = val.partition(" ")
-                h.hero, h.cards = seat.upper(), parse_cards(cards)
+                h.hero, h.cards = seat_name(seat), parse_cards(cards)
                 if len(h.cards) != 2:
                     raise HandError("hero should look like: BTN AhKd")
             elif name == "seats":
-                for part in val.replace("=", " = ").split(","):
+                for part in re.split(r",(?!\d{3})", val):
                     bits = part.split("=")
                     if len(bits) != 2:
                         raise HandError("seats should look like: BTN=200, SB=180, BB=200")
-                    h.stacks[bits[0].strip().upper()] = _num(bits[1].strip(), "seats")
+                    seat = seat_name(bits[0])
+                    if seat in h.stacks:
+                        raise HandError(f"seat {seat} is listed twice")
+                    h.stacks[seat] = _num(bits[1].strip(), "seats")
+            elif name == "players":
+                for part in val.split(","):
+                    seat, eq, who = part.partition("=")
+                    if not eq or not who.strip():
+                        raise HandError("players should look like: CO=joe, BB=fish22")
+                    h.players[seat_name(seat)] = who.strip()
             elif name in STREETS:
                 if name != "preflop":
                     cards = parse_cards("".join(words[1:]))
@@ -114,11 +143,11 @@ def parse(text):
                 if len(words) not in (2, 3) or (len(words) == 3 and words[2] not in STREETS):
                     raise HandError("range should look like 'range CO: 22+, ATs+' or 'range CO river: ...'")
                 parse_range(val)
-                h.ranges[words[1].upper(), words[2] if len(words) == 3 else None] = val
+                h.ranges[seat_name(words[1]), words[2] if len(words) == 3 else None] = val
             elif name == "shows":
                 seat, _, cards = val.partition(" ")
-                h.shown[seat.upper()] = parse_cards(cards)
-                if len(h.shown[seat.upper()]) != 2:
+                h.shown[seat_name(seat)] = parse_cards(cards)
+                if len(h.shown[seat_name(seat)]) != 2:
                     raise HandError("shows should look like: CO QsQd")
             elif name == "result":
                 h.result = _num(val, "result")
@@ -147,7 +176,11 @@ def _check(h):
         raise HandError("the big blind must be more than 0")
     if h.hero not in h.stacks:
         raise HandError(f"hero seat {h.hero} is not in seats")
-    named = {p for p, _ in h.ranges} | set(h.shown)
+    if "BB" not in h.stacks or ("SB" not in h.stacks and set(h.stacks) != {"BTN", "BB"}):
+        raise HandError("seats must include SB and BB (heads-up: BTN and BB)")
+    if min(h.stacks.values()) <= 0:
+        raise HandError("every stack must be more than 0")
+    named = {p for p, _ in h.ranges} | set(h.shown) | set(h.players)
     if named - set(h.stacks):
         raise HandError(f"not in seats: {', '.join(sorted(named - set(h.stacks)))}")
     known = h.cards + h.board + [c for p, cs in h.shown.items() if p != h.hero for c in cs]
@@ -155,7 +188,38 @@ def _check(h):
         raise HandError("the same card appears twice")
 
 
+def _fill_folds(h):
+    """Add the preflop folds of seats that were left out, at their turn."""
+    order = [s for s in SEATS if s in h.stacks]
+    given = h.actions["preflop"]
+    silent = [s for s in order if s not in {p for p, _, _ in given}]
+    out, seen = [], set()
+    for action in given:
+        p = action[0]
+        while silent and p in order and (p in seen or order.index(silent[0]) < order.index(p)):
+            out.append((silent.pop(0), "fold", None))
+        out.append(action)
+        seen.add(p)
+    folds = sum(verb == "fold" for _, verb, _ in out)
+    while silent and folds < len(order) - 1:
+        out.append((silent.pop(0), "fold", None))
+        folds += 1
+    return out, set(order) - {p for p, _, _ in given}
+
+
+def _next(order, last, out):
+    """Whose turn it is after `last` (None at the start of a street)."""
+    at = order.index(last) + 1 if last else 0
+    return next((p for p in order[at:] + order[:at] if p not in out), None)
+
+
 def _replay(h):
+    preflop, silent = _fill_folds(h)
+    preflop_order = [s for s in SEATS if s in h.stacks]
+    # After the flop the blinds act first; heads-up, the big blind does.
+    later_order = preflop_order[-2:] + preflop_order[:-2]
+    if len(preflop_order) == 2:
+        later_order = preflop_order[::-1]
     total = {p: min(h.ante, s) for p, s in h.stacks.items()}
     street_in = dict.fromkeys(h.stacks, 0.0)
     folded, acted = set(), set()
@@ -179,8 +243,9 @@ def _replay(h):
             street_in = dict.fromkeys(h.stacks, 0.0)
             current = 0.0
         board = h.board[:{"preflop": 0, "flop": 3, "turn": 4, "river": 5}[street]]
-        moved = set()
-        for p, verb, amt in h.actions[street]:
+        moved, last, level = set(), None, 0
+        order = later_order if street != "preflop" else preflop_order
+        for p, verb, amt in preflop if street == "preflop" else h.actions[street]:
             where = f"{street}: {p} {verb}"
             if p not in h.stacks:
                 raise HandError(f"{where}: {p} is not in seats")
@@ -188,14 +253,21 @@ def _replay(h):
                 raise HandError(f"{where}: already folded")
             if left(p) <= 0:
                 raise HandError(f"{where}: already all-in")
+            turn = _next(order, last, folded | {s for s in h.stacks if left(s) <= 0})
+            if p != turn:
+                raise HandError(f"{where}: out of turn, {turn} acts next")
             owed = max(0.0, current - street_in[p])
+            if p in moved and not owed:
+                raise HandError(f"{where}: the betting on this street is already over")
+            if verb == "fold" and not owed and p in silent and street == "preflop":
+                raise HandError(f"preflop: {p} has nothing to call, so write '{p} check'")
             call = min(owed, left(p))
             if verb == "allin":
                 target = street_in[p] + left(p)
                 verb = "call" if target <= current else "raise" if current else "bet"
                 amt = target
             if verb == "check" and owed:
-                raise HandError(f"{where}: facing a bet of {owed:g}")
+                raise HandError(f"{where}: facing a bet of {fmt(owed)}")
             if verb == "call" and not owed:
                 raise HandError(f"{where}: there is nothing to call")
             if verb == "bet" and current:
@@ -203,12 +275,12 @@ def _replay(h):
             if verb == "raise" and not current:
                 raise HandError(f"{where}: there is no bet to raise, use bet")
             if verb in ("bet", "raise") and amt <= current:
-                raise HandError(f"{where}: must be more than {current:g} (use the total 'raise to')")
+                raise HandError(f"{where}: must be more than {fmt(current)} (use the total 'raise to')")
             add = {"fold": 0, "check": 0, "call": call}.get(verb)
             if add is None:
                 add = amt - street_in[p]
             if add > left(p) + 1e-9:
-                raise HandError(f"{where}: only has {left(p):g} left")
+                raise HandError(f"{where}: only has {fmt(left(p))} left")
             if p == h.hero:
                 cap = total[p] + call
                 opps = [o for o in h.stacks if o != p and o not in folded
@@ -217,8 +289,11 @@ def _replay(h):
                     street, board, verb, add, sum(min(t, cap) for t in total.values()),
                     call, left(p), opps, street_in[p] + add if verb in ("bet", "raise") else 0))
             put(p, add)
+            h.events.append(Event(street, p, verb, add, street_in[p], owed, level, left(p) <= 1e-9))
+            last = p
             if verb in ("bet", "raise"):
                 current = amt
+                level += 1
             if street == "preflop":
                 if verb == "raise":
                     raises += 1
@@ -229,25 +304,23 @@ def _replay(h):
             moved.add(p)
             if verb == "fold":
                 folded.add(p)
-        if street == "preflop":
-            idle = [p for p in h.stacks if p not in acted]
-            for p in idle:   # seats you leave out are taken as folds
-                if len(folded) < len(h.stacks) - 1:
-                    folded.add(p)
         alive = [p for p in h.stacks if p not in folded]
-        if h.hero in folded or len(alive) == 1:
+        if len(alive) == 1:
             break
         waiting = [p for p in alive if left(p) > 0 and street_in[p] < current]
         can_bet = [p for p in alive if left(p) > 0]
         if len(can_bet) > 1 or waiting:
             waiting += [p for p in can_bet if p not in moved and p not in waiting]
-        if waiting:
+        later = STREETS[STREETS.index(street) + 1:]
+        # Once hero has folded, the record may stop anywhere.
+        if waiting and (h.hero not in folded or any(s in h.actions for s in later)):
             raise HandError(f"{street}: the action isn't finished ({', '.join(waiting)} still to act)")
     alive = [p for p in h.stacks if p not in folded]
+    h.invested, h.alive = total, alive
     if h.hero in folded:
         if abs(h.result + total[h.hero]) > 0.01:
-            raise HandError(f"you folded after putting in {total[h.hero]:g}, "
-                            f"so result should be {-total[h.hero]:g}")
+            raise HandError(f"you folded after putting in {fmt(total[h.hero])}, "
+                            f"so result should be {fmt(-total[h.hero])}")
     elif len(alive) > 1 and len(h.board) < 5:
         raise HandError("the hand isn't finished: add the remaining streets "
                         "(after an all-in, write e.g. 'turn 7c:' with no actions)")
