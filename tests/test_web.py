@@ -76,6 +76,13 @@ class Web(unittest.TestCase):
         self.assertEqual(self.call("/api/save", {"text": EXAMPLE}, Host=name, Origin=f"https://{name}")[0], 200)
         self.assertEqual(self.call("/api/save", {"text": EXAMPLE}, Host=name, Origin="https://evil.example")[0], 403)
 
+    def test_practice_routes(self):
+        with mock.patch.object(web.ROOM, "open", lambda: False):
+            self.assertEqual(self.call("/api/play")[1]["ready"], False)
+            self.assertEqual(self.call("/api/deal", {"table": "mixed"})[0], 400)
+        self.assertEqual(self.call("/api/deal", {"table": "nope"})[0], 400)
+        self.assertEqual(self.call("/api/act", {"game": "x", "step": 0, "act": "call"})[0], 400)
+
     def test_bad_arena_settings(self):
         for bad in ({"table": "x", "players": 6, "seconds": 1}, {"table": "loose", "players": 99, "seconds": 1}, {}):
             self.assertEqual(self.call("/api/arena", bad)[0], 400)

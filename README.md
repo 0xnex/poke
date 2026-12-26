@@ -62,6 +62,15 @@ keeps one only if it also wins on fresh deals, and saves the best in `arena/`. R
 The prior is how loose players acted in real hands. It is a stand-in, not a measurement of Replay Poker.
 Enter every hand from a session, not only big pots, or the numbers will be skewed.
 
+## Practice against bots
+On the page, **Play** deals six-player hands against five bots that fold, call and raise as often as the
+real players described below. After each hand every decision is graded: the tool deals out hidden cards
+that fit what the bots did, tries each option, and lets a simple coach finish the hand. **My style** shows
+your habits, your repeated mistakes and what they cost. Practice hands stay in `practice/`, apart from the
+real hands in `hands/`.
+
+The bots never adapt, and their bluffing is partly assumed, so the grades say what works against them.
+
 ## Open the page from your other devices
 With [Tailscale](https://tailscale.com), using this computer's own Tailscale name:
 

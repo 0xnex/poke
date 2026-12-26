@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import arena
+from . import arena, practice
 from .cards import show
 from .hand import HandError, parse
 from .profile import POOL, PRIOR_WEIGHT, STATS, build, estimate, priors_for
@@ -146,6 +146,7 @@ class Job:
 
 
 JOB = Job()
+ROOM = practice.Room()
 
 
 def start_solve(name):
@@ -209,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             self.reply(work())
-        except (Problem, HandError) as e:
+        except (Problem, HandError, practice.Illegal) as e:
             self.reply({"error": str(e)}, 400)
         except (KeyError, TypeError, ValueError):
             self.reply({"error": "That request wasn't understood."}, 400)
@@ -221,7 +222,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         name = parse_qs(url.query).get("name", [""])[0]
         routes = {"/api/hands": list_hands, "/api/hand": lambda: show_hand(name), "/api/profile": profile,
-                  "/api/job": lambda: JOB.state, "/api/defaults": lambda: DEFAULTS}
+                  "/api/job": lambda: JOB.state, "/api/defaults": lambda: DEFAULTS,
+                  "/api/play": ROOM.state, "/api/style": ROOM.report}
         if url.path not in routes:
             self.reply({"error": "Not found."}, 404)
             return
@@ -238,6 +240,10 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw)
             if self.path == "/api/save":
                 return {"name": save(str(body["text"]), body.get("name"))}
+            if self.path == "/api/deal":
+                return ROOM.deal(body["table"])
+            if self.path == "/api/act":
+                return ROOM.act(body["game"], body["step"], body["act"])
             if self.path == "/api/solve":
                 start_solve(body["name"])
             elif self.path == "/api/arena":
@@ -267,4 +273,5 @@ def serve(port, open_browser=True, shared_as=None):
         print("\nStopped.")
     finally:
         server.server_close()
+        ROOM.close()
     return 0

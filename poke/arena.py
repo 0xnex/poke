@@ -64,6 +64,13 @@ def _percentiles():
 _PRE = _percentiles()
 
 
+def percentile(hole):
+    """Where two cards rank among all starting hands: near 0 is best, near 1 is worst."""
+    a, b = hole
+    hi, lo = max(a >> 2, b >> 2), min(a >> 2, b >> 2)
+    return _PRE[hi, lo, int(hi != lo and a & 3 == b & 3)]
+
+
 class Deal:
     """Cards, plus each player's private random numbers, fixed by the seed."""
 
@@ -74,10 +81,7 @@ class Deal:
         self.holes = [deck[2 * i:2 * i + 2] for i in range(n)]
         self.board, self.rest = deck[2 * n:2 * n + 5], deck[2 * n + 5:]
         self.luck = [[tuple(rng.random() for _ in range(4)) for _ in STREETS] for _ in range(n)]
-        self.pre = []
-        for a, b in self.holes:
-            hi, lo = max(a >> 2, b >> 2), min(a >> 2, b >> 2)
-            self.pre.append(_PRE[hi, lo, int(hi != lo and a & 3 == b & 3)])
+        self.pre = [percentile(h) for h in self.holes]
         self._runs, self._strength = {}, {}
 
     def strength(self, seat, street):
@@ -148,7 +152,7 @@ def play(deal, bots, events=None):
                 continue
             see = SimpleNamespace(
                 deal=deal, seat=i, n=n, street=street, pot=sum(put), owed=min(owed, left), left=left,
-                current=current, level=level, limpers=limpers, against=len(live) - 1, inn=inn[i],
+                current=current, step=step, others=bool(others), level=level, limpers=limpers, against=len(live) - 1, inn=inn[i],
                 lead=aggressor == i, opener=raised_by == i, entered=i in acted, luck=deal.luck[i][street])
             to = bots[i](see)  # None folds, 0 checks or calls, a number raises to that total
             if to is None and owed <= 0:
