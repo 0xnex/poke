@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
+from . import arena
 from .export import to_history
 from .hand import HandError, parse
 from .profile import build, report as profile_report
@@ -160,7 +161,26 @@ def main():
     p = sub.add_parser("solve", help="check hands against GTOpen's solver")
     p.add_argument("files", nargs="*", help="default: every saved hand")
     p.add_argument("--accuracy", type=float, default=0.5, help="%% of pot; lower is slower (default 0.5)")
+    p = sub.add_parser("arena", help="improve a strategy against simulated opponents")
+    p.add_argument("--table", choices=["mine", *arena.TABLES], default="mine",
+                   help="who to play: 'mine' uses your saved hands (default)")
+    p.add_argument("--players", type=int, default=6, choices=range(2, 10), metavar="2-9")
+    p.add_argument("--seconds", type=float, default=60, help="time spent improving; 0 only scores (default 60)")
+    p.add_argument("--hands", type=int, default=200000, help="hands in the final score (default 200000)")
     a = ap.parse_args()
+    if a.cmd == "arena":
+        if a.hands < 1000 or not a.seconds >= 0:
+            ap.error("--hands must be at least 1000 and --seconds at least 0")
+        hands = [h for _, h in load(None)] if a.table == "mine" else []
+        if a.table == "mine":
+            print(f"Opponents: {len(hands)} of your saved hands, blended with the loose average.")
+        target = arena.table_from_model(build(hands)) if a.table == "mine" else arena.TABLES[a.table]
+        try:
+            arena.run(a.table, target, a.players, a.seconds, a.hands, lambda m: print(m, flush=True))
+        except KeyboardInterrupt:
+            print("\nStopped. Changes already kept are saved.")
+            return 1
+        return 0
     if a.cmd == "solve":
         if not a.accuracy > 0:
             ap.error("--accuracy must be more than 0")
@@ -176,4 +196,5 @@ def main():
         return 1
 
 
-sys.exit(main())
+if __name__ == "__main__":  # the arena starts worker processes that import this file
+    sys.exit(main())

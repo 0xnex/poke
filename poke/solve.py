@@ -161,10 +161,33 @@ def solve_all(named_hands, accuracy, say=print):
             server.__exit__()
 
 
+def bluff_room(eq, need):
+    """How much less often they can hold hands you beat before a river call loses money.
+
+    Cutting those hands by a share f turns equity eq into eq(1-f) / (1-f*eq). None: already losing.
+    """
+    return (eq - need) / (eq * (1 - need)) if eq > need > 0 else None
+
+
+def river_price(d, to_call):
+    """Words on a river call. It ends the betting, so equity against the bettor decides it."""
+    if d["street"] != 2 or not to_call or d.get("eq") is None:
+        return None
+    need = to_call / (d["pot"] + to_call)
+    text = f"     Calling needs {need:.1%}; you win {d['eq']:.1%} against a balanced bettor. "
+    room = bluff_room(d["eq"], need)
+    if room is None:
+        return text + "Against someone who bluffs less, it only gets worse."
+    if room >= 1:
+        return text + "It pays even if they never bluff."
+    return text + f"It stops paying if they bluff {room:.0%} less than that."
+
+
 def report(h, result):
     out = [f"{h.hero} with {show(h.cards)}   solved to {result['exploit_pct']:.2f}% of pot "
            f"in {result['seconds']:.0f}s. Amounts are in big blinds."]
-    for d in result["decisions"]:
+    after_flop = [d for d in h.decisions if d.street != "preflop"]
+    for d, played in zip(result["decisions"], after_flop):
         loss, evs = d["loss"], d["evs"]
         flag = "!!" if loss is not None and loss >= COSTLY else "  "
         out += ["", f"{flag} {STREET.get(d['street'], d['street'])}  pot {d['pot']:.1f}  ->  you: "
@@ -175,6 +198,9 @@ def report(h, result):
             mix = f"{d['mine'][i]:>4.0%}" if d["mine"] else "   -"
             ev = f"{round(evs[i] - top, 2) + 0.0:+.2f} bb" if i < len(evs) and evs[i] is not None else "-"
             out.append(f"     {a['label']:<16} solver plays {mix}   vs best {ev:>9}")
+        price = river_price(d, played.to_call / h.blinds[1])
+        if price:
+            out.append(price)
     if not result["decisions"]:
         out.append("  No decision could be checked.")
     cut = result["cut"]

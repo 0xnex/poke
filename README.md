@@ -10,6 +10,7 @@ Needs Python 3.9+, nothing to install. Run from this folder:
     python3 -m poke stats                     # results by seat, repeated mistakes
     python3 -m poke solve hands/example.txt   # compare your play with GTOpen's solver
     python3 -m poke export                    # write saved hands for GTOpen
+    python3 -m poke arena                     # improve a strategy against simulated opponents
     python3 -m poke profile                   # how your opponents play
     python3 -m unittest discover              # tests
 
@@ -37,6 +38,19 @@ and shows what each decision after the flop gave up. Results are kept in `solved
 
 `export` writes `exports/gtopen.txt`, which [GTOpen](https://github.com/MatthewPDingle/GTOpen)'s
 My Hands tab can read. Opponents are exported by seat only, never by name.
+
+## Arena
+`python3 -m poke arena` plays a simple rule-based strategy against bots with your opponents' habits,
+including pots with many players, which `solve` can't handle. It tries random changes for a minute,
+keeps one only if it also wins on fresh deals, and saves the best in `arena/`. Run it again to continue.
+`--table loose|tight|wild|mine`, `--players 2-9`, `--seconds N` and `--hands N` change the setup.
+
+- Both strategies get identical cards and opponents, so most of the luck cancels out. The final score
+  uses deals that were never used for searching.
+- The bots match the published habits, but some of their behaviour is assumed: how they react to bet
+  sizes, that a quarter of their bets ignore hand strength, and that they never adapt.
+- Treat the changes it finds as ideas to study. The bb/100 figures are not a forecast.
+- It isn't connected to any site and doesn't improve GTOpen's solver, which is already near-exact.
 
 ## Opponent model
 `profile` counts what opponents did each time they had the chance, then blends it with a prior:

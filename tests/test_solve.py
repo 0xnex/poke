@@ -2,7 +2,7 @@ import shutil
 import unittest
 
 from poke.hand import parse
-from poke.solve import GTOPEN, make_jobs, report
+from poke.solve import GTOPEN, bluff_room, make_jobs, report, river_price
 from tests.test_core import BASE, EXAMPLE
 
 READY = shutil.which("node") and (GTOPEN / "web/js/hand_check.js").exists()
@@ -37,12 +37,20 @@ class Jobs(unittest.TestCase):
 
 
 class Report(unittest.TestCase):
+    def test_bluff_room(self):
+        # 28 value hands and 20 bluffs, needing 1/3: break-even is 14 bluffs, 30% fewer.
+        self.assertAlmostEqual(bluff_room(20 / 48, 1 / 3), .3)
+        self.assertIsNone(bluff_room(.3, 1 / 3))
+        self.assertAlmostEqual(bluff_room(1, 1 / 3), 1)
+        self.assertIn("never bluff", river_price({"street": 2, "pot": 80, "eq": 1}, 40))
+        self.assertIsNone(river_price({"street": 1, "pot": 80, "eq": 1}, 40))
+
     def test_flags_a_costly_choice(self):
         result = {"exploit_pct": .4, "seconds": 5, "cut": None, "added": False, "decisions": [
-            {"street": 2, "pot": 80, "actions": [{"label": "Fold"}, {"label": "Call"}], "freqs": [.5, .5],
+            {"street": 0, "pot": 80, "actions": [{"label": "Fold"}, {"label": "Call"}], "freqs": [.5, .5],
              "mine": [1, 0], "chosen": 1, "evs": [0, -3], "loss": 3, "eq": .1}]}
         text = report(parse(EXAMPLE), result)
-        self.assertIn("!! RIVER  pot 80.0  ->  you: Call   gave up 3.00 bb", text)
+        self.assertIn("!! FLOP  pot 80.0  ->  you: Call   gave up 3.00 bb", text)
         self.assertIn("Default ranges were used for BTN.", text)
 
 
