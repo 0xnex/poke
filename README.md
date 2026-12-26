@@ -47,8 +47,9 @@ keeps one only if it also wins on fresh deals, and saves the best in `arena/`. R
 
 - Both strategies get identical cards and opponents, so most of the luck cancels out. The final score
   uses deals that were never used for searching.
-- The bots match the published habits, but some of their behaviour is assumed: how they react to bet
-  sizes, that a quarter of their bets ignore hand strength, and that they never adapt.
+- The bots fold, call and raise as often as real players did in each situation (see below). Every run
+  also retests the result with the parts the data can't settle changed.
+- They never adapt, and their bluffing is only measured on the river, with two players, after a check.
 - Treat the changes it finds as ideas to study. The bb/100 figures are not a forecast.
 - It isn't connected to any site and doesn't improve GTOpen's solver, which is already near-exact.
 
@@ -57,9 +58,17 @@ keeps one only if it also wins on fresh deals, and saves the best in `arena/`. R
 
     estimate = (20 x prior + times done) / (20 + chances)
 
-The prior is the "loose-passive fish" full-ring average in GTOpen's `docs/preflop_modeling_research.md`
-(2009 real-money online games). It is a stand-in, not a measurement of Replay Poker.
+The prior is how loose players acted in real hands. It is a stand-in, not a measurement of Replay Poker.
 Enter every hand from a session, not only big pots, or the numbers will be skewed.
+
+## Where the learned habits come from
+`poke/learned.json` holds rates for loose, tight and wild players, learned by `tools/learn.py` from 7.1
+million real 25NL and 50NL hands (PokerStars and PartyPoker, July 2009). The source is
+[A Dataset of Poker Hand Histories](https://doi.org/10.5281/zenodo.10796885), CC BY 4.0. Only totals are
+stored here, no hands or names. One player in five was held out: on their 7.6 million decisions the
+situation-by-situation rates predict better than plain street averages for all three groups.
+
+To learn from other PHH files: `python3 tools/learn.py FOLDER`.
 
 ## Limits
 - `review` doesn't use the opponent model yet.

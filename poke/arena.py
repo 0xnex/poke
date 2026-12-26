@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 from .cards import rank
 from .hand import Event
+from .population import faced_cell, learned, logit, open_cell, pre_cell, shifted
 from .profile import POOL, STATS, estimate, observe
 
 HOME = Path(__file__).resolve().parent.parent / "arena"
@@ -72,7 +73,7 @@ class Deal:
         rng.shuffle(deck)
         self.holes = [deck[2 * i:2 * i + 2] for i in range(n)]
         self.board, self.rest = deck[2 * n:2 * n + 5], deck[2 * n + 5:]
-        self.luck = [[(rng.random(), rng.random(), rng.random()) for _ in STREETS] for _ in range(n)]
+        self.luck = [[tuple(rng.random() for _ in range(4)) for _ in STREETS] for _ in range(n)]
         self.pre = []
         for a, b in self.holes:
             hi, lo = max(a >> 2, b >> 2), min(a >> 2, b >> 2)
@@ -192,90 +193,170 @@ def play(deal, bots, events=None):
 
 # ---------------------------------------------------------------- opponents
 
-# Published averages (GTOpen docs/preflop_modeling_research.md, full ring).
-TABLES = {
-    "loose": {k: p for k, (_, p) in STATS.items()} | {"cold": .28, "limp_fold": .47},
-    "tight": dict(vpip=.17, pfr=.12, threebet=.04, fold_to_3bet=.55, cbet=.71, fold_flop=.65,
-                  fold_turn=.56, fold_river=.58, cold=.11, limp_fold=.61),
-    "wild": dict(vpip=.58, pfr=.34, threebet=.10, fold_to_3bet=.33, cbet=.76, fold_flop=.45,
-                 fold_turn=.38, fold_river=.50, cold=.48, limp_fold=.41),
-}
+BET_SIZES = (.33, .50, .72, 1.0, 1.5)  # typical bet in each of population.SIZES' ranges
 
 
-# Two things the published numbers don't say, changed to see whether a result depends on them:
-# size_fear, how much more they fold to bigger bets (0.15), and blind_bets, the share of betting
-# decisions made without looking at how strong the hand is (0.25).
-DOUBTS = {"if big bets scare them more": {"size_fear": .45}, "if they never bet blindly": {"blind_bets": 0.0},
-          "if they bet blindly more": {"blind_bets": .5}}
+def table_from(group):
+    """How one group plays: fold and raise rates by situation, bet sizes and bluffing."""
+    weak = [x for x in group["river_curve"][:6] if x is not None]
+    # Bluffing can only be measured on the river, two players, after a check. The same share of
+    # bets is assumed to ignore hand strength everywhere else.
+    blind = sum(weak) / len(weak) / group["cells"]["river/open/other/1"][1]
+    opens = {int(k): v for k, v in group["open_sizes"].items() if 2 <= int(k) <= 6}
+    return {"cells": group["cells"], "bets": group["bet_sizes"], "opens": opens, "blind": min(.95, blind),
+            "stats": group["stats"]}
+
+
+TABLES = {name: table_from(group) for name, group in learned().items()}
 
 
 def table_from_model(model):
-    """The opponents you have recorded, blended with the loose average."""
+    """The learned loose table, moved toward the opponents you have recorded."""
     base = TABLES["loose"]
     if not model:
-        return dict(base)
-    out = {k: estimate(*model[POOL][k], base[k]) for k in STATS}
-    return out | {"cold": min(.9, base["cold"] * out["vpip"] / base["vpip"]), "limp_fold": base["limp_fold"]}
+        return base
+    stats = {k: estimate(*model[POOL][k], base["stats"][k]) for k in STATS}
+    move = {k: logit(stats[k]) - logit(base["stats"][k]) for k in STATS}
+    cells = {}
+    for cell, (fold, raise_) in base["cells"].items():
+        kind = cell.split("/")
+        if cell == "pre/reraised/opener":
+            fold = shifted(fold, move["fold_to_3bet"])
+        elif kind[0] == "pre" and cell != "pre/option":
+            fold = shifted(fold, -move["vpip"])
+        elif kind[1] == "face":
+            fold = shifted(fold, move["fold_" + kind[0]])
+        if cell in ("pre/first", "pre/limped", "pre/option"):
+            raise_ = shifted(raise_, move["pfr"])
+        elif kind[:2] == ["pre", "cold"]:
+            raise_ = shifted(raise_, move["threebet"])
+        elif cell.startswith("flop/open/lead"):
+            raise_ = shifted(raise_, move["cbet"])
+        cells[cell] = [fold, min(raise_, 1 - fold)]
+    return dict(base, cells=cells, stats=stats)
 
 
-def opponent(t):
-    """A bot whose habits come from the cut-offs in `t` (see calibrate)."""
+def _size_effect(table, factor):
+    """The same table, reacting `factor` times as much to how big a bet is."""
+    cells = dict(table["cells"])
+    for cell, (fold, raise_) in table["cells"].items():
+        kind = cell.split("/")
+        if kind[1:2] == ["face"]:
+            middle = table["cells"].get("/".join([*kind[:2], "2", *kind[3:]]), (fold,))[0]
+            fold = shifted(middle, factor * (logit(fold) - logit(middle)))
+            cells[cell] = [fold, min(raise_, 1 - fold)]
+    return dict(table, cells=cells)
+
+
+# What the data can't settle, changed to see whether a result depends on it.
+DOUBTS = {"if they bluff half as much": lambda t: dict(t, blind=t["blind"] / 2),
+          "if they never bluff": lambda t: dict(t, blind=0.0),
+          "if they ignore bet size": lambda t: _size_effect(t, 0),
+          "if they react more to bet size": lambda t: _size_effect(t, 1.5)}
+
+
+def _pick(weights, u):
+    u *= sum(w for _, w in weights)
+    for value, w in weights:
+        u -= w
+        if u <= 0:
+            return value
+    return weights[-1][0]
+
+
+_RAISES = (("small", 3.0), ("medium", 4.5), ("big", 7.0))  # typical raise-to in each range
+
+
+def _blend(cell, v):
+    """[(cell, weight)]: sizes between two typical ones get a mix of both reactions.
+
+    Without this, a strategy could gain by betting just under the edge of a size range.
+    """
+    kind = cell.split("/")
+    if v.street and v.owed > 0:
+        x, at = v.owed / max(1e-9, v.pot - v.owed), [(str(i), c) for i, c in enumerate(BET_SIZES)]
+    elif kind[1] in ("cold", "limper"):
+        x, at = v.current, _RAISES
+    else:
+        return [(cell, 1.0)]
+    name = lambda k: "/".join([*kind[:2], k, *kind[3:]])
+    if x <= at[0][1]:
+        return [(name(at[0][0]), 1.0)]
+    for (a, low), (b, high) in zip(at, at[1:]):
+        if x <= high:
+            w = (x - low) / (high - low)
+            return [(name(a), 1 - w), (name(b), w)]
+    return [(name(at[-1][0]), 1.0)]
+
+
+def opponent(table, cuts, step=0.0, seen=None):
+    """A bot that folds, calls and raises as often as `table` says in each situation.
+
+    `cuts` holds the hand strengths where it changes its mind. With `step`, each decision nudges
+    them toward the table's rates (see calibrate); `seen` collects what it did.
+    """
+    cells, blind = table["cells"], table["blind"]
+    bets, opens = list(zip(BET_SIZES, table["bets"])), sorted(table["opens"].items())
 
     def act(v):
-        u, w, x = v.luck
+        u, w, _, y = v.luck
         if v.street == 0:
-            p = v.deal.pre[v.seat] + 0.10 * (u - 0.5)  # plays by feel, not from a chart
-            if v.level == 0:
-                return 3.0 + v.limpers if p < t["pfr"] else 0 if p < t["vpip"] else None
-            if v.level == 1:
-                price = min(1.2, math.sqrt(3.5 / v.current))  # bigger raises get fewer callers
-                if p < t["threebet"]:
-                    return 3 * v.current
-                keep = t["vpip"] * (1 - t["limp_fold"]) if v.entered else t["cold"]
-                return 0 if p < keep * price else None
-            if p < 0.015:
-                return 2.5 * v.current
-            return 0 if p < (t["stay"] if v.opener else 0.05) else None
-        s = v.deal.strength(v.seat, v.street) + 0.08 * (u - 0.5)
-        if v.owed > 0:
-            size = v.owed / max(1e-9, v.pot - v.owed)
-            need = t["fold_" + STREETS[v.street]] + t.get("size_fear", 0.15) * (size - 0.66) + 0.12 * (v.level > 1)
-            return None if s < need else v.current * 3 if s > 0.93 and v.level < 3 else 0
-        mood = x if w < t.get("blind_bets", 0.25) else s
-        return 0.66 * v.pot if mood > (t["cbet"] if v.lead else 0.68) else 0
+            cell = pre_cell(v)
+            good = 1 - v.deal.pre[v.seat] + 0.10 * (u - 0.5)  # plays by feel, not from a chart
+        else:
+            cell = faced_cell(v) if v.owed > 0 else open_cell(v)
+            good = v.deal.strength(v.seat, v.street) + 0.08 * (u - 0.5)
+        fold = raise_ = low = high = 0.0
+        parts = _blend(cell, v)
+        for name, weight in parts:
+            f, r = cells.get(name, (0.5, 0.05))
+            f = f if v.owed > 0 else 0.0
+            a, b = cuts.setdefault(name, [f, 1 - r])
+            fold, raise_, low, high = fold + weight * f, raise_ + weight * r, low + weight * a, high + weight * b
+        if v.street and v.owed <= 0:
+            bluff = blind * raise_
+            act_ = "r" if w < bluff or good > high else "c"
+        else:
+            act_ = "r" if good > high else "f" if good < low else "c"
+        if step:
+            for name, weight in parts:
+                cuts[name][0] += step * weight * (fold - (act_ == "f"))
+                cuts[name][1] += step * weight * ((act_ == "r") - raise_)
+        if seen is not None:
+            row = seen.setdefault(cell, [0, 0.0, 0.0, 0, 0])  # times, expected folds and raises, actual
+            for k, x in enumerate((1, fold, raise_, act_ == "f", act_ == "r")):
+                row[k] += x
+        if act_ == "f":
+            return None
+        if act_ == "c":
+            return 0
+        if v.street == 0:
+            return _pick(opens, y) + v.limpers if v.level == 0 else 3 * v.current
+        return 3 * v.current if v.owed > 0 else _pick(bets, y) * v.pot
 
     return act
 
 
-def habits(cuts, seeds, n=6):
-    """How often a table of these bots does each thing, counted as `profile` counts it."""
-    seen = {k: [0, 0] for k in STATS}
-    bots = [opponent(cuts)] * n
+def calibrate(table, n=6, deals=5000):
+    """Find the strengths at which the bots must change their minds to match the table's rates."""
+    cuts = {}
+    for step in (.1, .05, .02, .008, .003, .001):
+        for seed in range(-deals, 0):
+            play(_deal(seed, n), [opponent(table, cuts, step)] * n)
+    return cuts
+
+
+def habits(table, cuts, seeds, n=6):
+    """What a table of these bots does: the eight `profile` habits, and counts by situation."""
+    stats, seen = {k: [0, 0] for k in STATS}, {}
+    bots = [opponent(table, cuts, 0, seen)] * n
     for seed in seeds:
         events = []
         play(_deal(seed, n), bots, events)
         for _, stat, did in observe(SimpleNamespace(events=events)):
-            seen[stat][0] += did
-            seen[stat][1] += 1
-    return seen
-
-
-def calibrate(target, n=6, deals=2500, rounds=16):
-    """Find cut-offs that make the bots' habits match the target rates."""
-    cuts = dict(target, stay=target["pfr"] * (1 - target["fold_to_3bet"]),
-                fold_flop=.45, fold_turn=.45, fold_river=.45, cbet=.35)
-    for k in range(rounds):
-        seen = habits(cuts, range(-deals, 0), n)
-        gain = 0.9 if k < 9 else 0.4
-        for stat, (done, chances) in seen.items():
-            if chances < 20:
-                continue
-            miss = target[stat] - done / chances
-            if stat == "fold_to_3bet":
-                cuts["stay"] = max(0.005, cuts["stay"] - gain * miss * target["pfr"])
-            else:
-                cuts[stat] = min(.99, max(.001, cuts[stat] + gain * miss * (-1 if stat == "cbet" else 1)))
-    return cuts
+            stats[stat][0] += did
+            stats[stat][1] += 1
+    return stats, seen
 
 
 # ---------------------------------------------------------------- the strategy being improved
@@ -344,8 +425,8 @@ def _deal(seed, n):
 
 def _chunk(job):
     """Sums needed for means and paired errors; the first strategy is the reference."""
-    knobs, cuts, seeds, n = job
-    bots, foe = [strategy(k) for k in knobs], opponent(cuts)
+    knobs, foes, seeds, n = job
+    bots, foe = [strategy(k) for k in knobs], opponent(*foes)
     sums = [[0.0] * 4 for _ in bots]  # total, squares, difference, difference squared
     for seed in seeds:
         deal, seat, base = Deal(seed, n), seed % n, None
@@ -367,10 +448,10 @@ def _rate(total, squares, count):
     return 100 * mean, 196 * sd / math.sqrt(count)
 
 
-def measure(pool, knobs, cuts, start, hands, n):
-    """[(bb/100, +/-, gain over the first strategy, +/-)] on deals start..start+hands."""
+def measure(pool, knobs, foes, start, hands, n):
+    """`foes` is (table, cuts). Returns [(bb/100, +/-, gain over the first strategy, +/-)] on deals start..start+hands."""
     size = 500
-    jobs = [(knobs, cuts, range(a, min(a + size, start + hands)), n) for a in range(start, start + hands, size)]
+    jobs = [(knobs, foes, range(a, min(a + size, start + hands)), n) for a in range(start, start + hands, size)]
     count, sums = 0, [[0.0] * 4 for _ in knobs]
     for got, part in pool.map(_chunk, jobs):
         count += got
@@ -392,19 +473,19 @@ def mutate(k, rng):
 SEARCH, CONFIRM, FINAL = 0, 10 ** 9, 2 * 10 ** 9
 
 
-def improve(pool, best, cuts, n, seconds, state, keep, say=print):
+def improve(pool, best, foes, n, seconds, state, keep, say=print):
     """Try random changes; keep one only if it also wins on deals it hasn't seen."""
     end = time.monotonic() + seconds
     rng = random.Random(state["round"])
     while time.monotonic() < end:
         state["round"] += 1
         tries = [mutate(best, rng) for _ in range(11)]
-        rows = measure(pool, [best, *tries], cuts, SEARCH + state["search"], 20000, n)
+        rows = measure(pool, [best, *tries], foes, SEARCH + state["search"], 20000, n)
         state["search"] += 20000
         top = max(range(1, 12), key=lambda j: rows[j][2])
         if rows[top][2] <= 0:
             continue
-        _, (_, _, gain, margin) = measure(pool, [best, tries[top - 1]], cuts, CONFIRM + state["confirm"], 100000, n)
+        _, (_, _, gain, margin) = measure(pool, [best, tries[top - 1]], foes, CONFIRM + state["confirm"], 100000, n)
         state["confirm"] += 100000
         if gain > margin:
             best = tries[top - 1]
@@ -436,24 +517,26 @@ def run(name, target, n, seconds, hands, say=print):
         tmp.replace(path)
 
     say(f"Setting up {n - 1} opponents ({name})...")
-    cuts = calibrate(target, n)
-    say(f"  {'':<30}target  bots")
-    check = habits(cuts, range(-6000, -2500), n)
+    foes = target, calibrate(target, n)
+    say(f"  {'':<30}people  bots")
+    check, _ = habits(*foes, range(-8000, -5000), n)
     for stat, (label, _) in STATS.items():
         done, chances = check[stat]
-        say(f"  {label:<30}{target[stat]:>5.0%}  {done / chances if chances else 0:>5.0%}")
+        say(f"  {label:<30}{target['stats'][stat]:>5.0%}  {done / chances if chances else 0:>5.0%}")
     with ProcessPoolExecutor(workers()) as pool:
         best = before
         if seconds:
             say(f"\nImproving for {seconds:.0f} seconds...")
-            best = improve(pool, before, cuts, n, seconds, state, keep, say)
+            best = improve(pool, before, foes, n, seconds, state, keep, say)
         say(f"\nScoring on {hands:,} new hands...")
-        rows = measure(pool, [START, before, best], cuts, FINAL + state["final"], hands, n)
+        rows = measure(pool, [START, before, best], foes, FINAL + state["final"], hands, n)
         state["final"] += hands
+        tables = {k: change(target) for k, change in DOUBTS.items()}
+        tables |= {f"at a {k} table": v for k, v in TABLES.items() if v is not target}
+        ready = pool.map(calibrate, tables.values(), [n] * len(tables))
         others = {}
-        tables = {f"at a {k} table": v for k, v in TABLES.items() if v != target}
-        for other, rates in ({k: {**target, **v} for k, v in DOUBTS.items()} | tables).items():
-            others[other] = measure(pool, [START, best], calibrate(rates, n), FINAL + state["final"], hands // 4, n)
+        for name_, rates, cuts in zip(tables, tables.values(), ready):
+            others[name_] = measure(pool, [START, best], (rates, cuts), FINAL + state["final"], hands // 4, n)
     say(f"  starting strategy  {rows[0][0]:+7.1f} bb/100 (+/-{rows[0][1]:.1f})")
     say(f"  best so far        {rows[2][0]:+7.1f} bb/100 (+/-{rows[2][1]:.1f})")
     say(f"  improvement        {rows[2][2]:+7.1f} bb/100 (+/-{rows[2][3]:.1f})")

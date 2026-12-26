@@ -2,7 +2,7 @@ import unittest
 
 from poke.export import to_history
 from poke.hand import parse
-from poke.profile import POOL, build, estimate, priors_for
+from poke.profile import POOL, STATS, build, estimate, priors_for
 from tests.test_core import EXAMPLE
 
 THREE_BET = """blinds: 1/2
@@ -31,7 +31,7 @@ class Model(unittest.TestCase):
     def test_estimate(self):
         self.assertAlmostEqual(estimate(9, 10, .5), 19 / 30)
         m = build([parse(THREE_BET)])
-        self.assertAlmostEqual(priors_for(m, "joe")["fold_flop"], (20 * .54 + 1) / 21)
+        self.assertAlmostEqual(priors_for(m, "joe")["fold_flop"], (20 * STATS["fold_flop"][1] + 1) / 21)
 
     def test_export(self):
         text = to_history(parse(THREE_BET), "hand-20261226-010203")

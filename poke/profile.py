@@ -5,18 +5,21 @@ hands and face only a few river bets.
 """
 from collections import defaultdict
 
+from .population import learned
+
 PRIOR_WEIGHT = 20  # the prior counts as this many chances
 POOL = "(everyone)"
-# "Loose-passive fish", full ring: GTOpen docs/preflop_modeling_research.md.
+# Loose players at real 25NL and 50NL tables, measured by tools/learn.py.
+_LOOSE = learned()["loose"]["stats"]
 STATS = {
-    "vpip": ("Plays a hand (VPIP)", .40),
-    "pfr": ("Raises before the flop (PFR)", .09),
-    "threebet": ("3-bets an open", .03),
-    "fold_to_3bet": ("Folds an open to a 3-bet", .46),
-    "cbet": ("Bets the flop after raising", .69),
-    "fold_flop": ("Folds to a flop bet", .54),
-    "fold_turn": ("Folds to a turn bet", .43),
-    "fold_river": ("Folds to a river bet", .52),
+    "vpip": ("Plays a hand (VPIP)", _LOOSE["vpip"]),
+    "pfr": ("Raises before the flop (PFR)", _LOOSE["pfr"]),
+    "threebet": ("3-bets an open", _LOOSE["threebet"]),
+    "fold_to_3bet": ("Folds an open to a 3-bet", _LOOSE["fold_to_3bet"]),
+    "cbet": ("Bets the flop after raising", _LOOSE["cbet"]),
+    "fold_flop": ("Folds to a flop bet", _LOOSE["fold_flop"]),
+    "fold_turn": ("Folds to a turn bet", _LOOSE["fold_turn"]),
+    "fold_river": ("Folds to a river bet", _LOOSE["fold_river"]),
 }
 
 
