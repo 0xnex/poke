@@ -63,6 +63,11 @@ class Hand:
     invested: dict = field(default_factory=dict)
     alive: list = field(default_factory=list)    # seats still in at the end
 
+    @property
+    def alive_at_flop(self):
+        out = {e.seat for e in self.events if e.street == "preflop" and e.verb == "fold"}
+        return [s for s in self.stacks if s not in out]
+
 
 def _num(text, what):
     try:

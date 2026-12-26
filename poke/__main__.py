@@ -8,6 +8,7 @@ from .export import to_history
 from .hand import HandError, parse
 from .profile import build, report as profile_report
 from .review import report, review
+from .solve import SolveError, report as solve_report, solve_all
 
 HANDS = Path(__file__).resolve().parent.parent / "hands"
 PROMPTS = [
@@ -95,6 +96,31 @@ def profile(files, player):
     return 0
 
 
+def solve(files, accuracy):
+    hands = [(f.stem, h) for f, h in load(files)]
+    if not hands:
+        print("No hands to solve.")
+        return 1
+    solved, lost = 0, 0.0
+    try:
+        for name, h, result, why in solve_all(hands, accuracy, lambda m: print(m, flush=True)):
+            print(f"\n=== {name}")
+            if result is None:
+                print(f"Not solved: {why}.")
+                continue
+            print(solve_report(h, result), flush=True)
+            solved += 1
+            lost += sum(d["loss"] or 0 for d in result["decisions"])
+    except SolveError as e:
+        print(f"Problem: {e}")
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped. Hands already solved are kept.")
+        return 1
+    print(f"\n{solved} of {len(hands)} hands solved, {lost:.2f} bb given up after the flop.")
+    return 0
+
+
 def stats():
     seats, leaks = defaultdict(lambda: [0, 0.0]), defaultdict(int)
     count = 0
@@ -131,7 +157,14 @@ def main():
     p = sub.add_parser("profile", help="how your opponents play, learned from saved hands")
     p.add_argument("files", nargs="*", help="default: every saved hand")
     p.add_argument("--player", help="only this player")
+    p = sub.add_parser("solve", help="check hands against GTOpen's solver")
+    p.add_argument("files", nargs="*", help="default: every saved hand")
+    p.add_argument("--accuracy", type=float, default=0.5, help="%% of pot; lower is slower (default 0.5)")
     a = ap.parse_args()
+    if a.cmd == "solve":
+        if not a.accuracy > 0:
+            ap.error("--accuracy must be more than 0")
+        return solve(a.files, a.accuracy)
     if a.cmd == "export":
         return export(a.files, a.out)
     if a.cmd == "profile":

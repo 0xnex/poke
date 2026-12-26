@@ -8,6 +8,7 @@ Needs Python 3.9+, nothing to install. Run from this folder:
     python3 -m poke new                       # type in a hand, save and review it
     python3 -m poke review hands/example.txt  # review hand files
     python3 -m poke stats                     # results by seat, repeated mistakes
+    python3 -m poke solve hands/example.txt   # compare your play with GTOpen's solver
     python3 -m poke export                    # write saved hands for GTOpen
     python3 -m poke profile                   # how your opponents play
     python3 -m unittest discover              # tests
@@ -24,6 +25,16 @@ See `hands/example.txt`. Files named `hand-*.txt` count in stats.
 - `range CO: 22+, ATs+` sets your read; `range CO river: ...` changes it for one street.
 
 ## Checking hands with GTOpen
+`solve` needs [GTOpen](https://github.com/MatthewPDingle/GTOpen) built in a folder next to this one
+(or set `GTOPEN_DIR`) and Node.js. It starts a private GTOpen, solves the flop with your real bet sizes
+and shows what each decision after the flop gave up. Results are kept in `solved/`, so repeats are instant.
+
+- Only pots with exactly two players on the flop can be solved. Preflop play isn't checked.
+- It uses whole-hand ranges (`range CO: ...`). One-street reads such as `range CO river: ...` are only
+  used by `review`, because the solver works out for itself which hands reach the river.
+- The solver assumes the opponent plays well from there. Against someone who rarely bluffs, a call it
+  likes can still lose, and `review` with your read may be the better guide.
+
 `export` writes `exports/gtopen.txt`, which [GTOpen](https://github.com/MatthewPDingle/GTOpen)'s
 My Hands tab can read. Opponents are exported by seat only, never by name.
 

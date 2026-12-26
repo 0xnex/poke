@@ -6,3 +6,4 @@ __pycache__/
 hands/*
 !hands/example.txt
 exports/
+solved/
