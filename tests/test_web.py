@@ -68,6 +68,14 @@ class Web(unittest.TestCase):
         self.assertEqual(self.call("/api/save", {"text": EXAMPLE}, **{"Content-Type": "text/plain"})[0], 400)
         self.assertEqual(self.call("/api/hands")[1], [])
 
+    def test_shared_name(self):
+        name = "box.example.ts.net"
+        self.assertEqual(self.call("/api/hands", Host=name)[0], 403)
+        self.server.shared_as = name
+        self.assertEqual(self.call("/api/hands", Host=name)[0], 200)
+        self.assertEqual(self.call("/api/save", {"text": EXAMPLE}, Host=name, Origin=f"https://{name}")[0], 200)
+        self.assertEqual(self.call("/api/save", {"text": EXAMPLE}, Host=name, Origin="https://evil.example")[0], 403)
+
     def test_bad_arena_settings(self):
         for bad in ({"table": "x", "players": 6, "seconds": 1}, {"table": "loose", "players": 99, "seconds": 1}, {}):
             self.assertEqual(self.call("/api/arena", bad)[0], 400)

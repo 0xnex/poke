@@ -196,7 +196,12 @@ class Handler(BaseHTTPRequestHandler):
         port = self.server.server_address[1]
         hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         origin = self.headers.get("Origin")
-        return self.headers.get("Host") in hosts and (origin is None or origin in {f"http://{h}" for h in hosts})
+        origins = {f"http://{h}" for h in hosts}
+        shared = getattr(self.server, "shared_as", None)
+        if shared:
+            hosts.add(shared)
+            origins.add(f"https://{shared}")
+        return self.headers.get("Host") in hosts and (origin is None or origin in origins)
 
     def handle_with(self, work):
         if not self.ours():
@@ -244,13 +249,14 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_with(work)
 
 
-def serve(port, open_browser=True):
+def serve(port, open_browser=True, shared_as=None):
     try:
         server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     except OSError:
         print(f"Port {port} is in use. Try: python3 -m poke web --port {port + 1}")
         return 1
     server.daemon_threads = True
+    server.shared_as = shared_as
     url = f"http://127.0.0.1:{server.server_address[1]}"
     print(f"poke is running at {url}\nPress Ctrl+C to stop.", flush=True)
     if open_browser:

@@ -83,10 +83,11 @@ const signed = (x, d = 1) => { const r = +x.toFixed(d) + 0; return `${r > 0 ? '+
 const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' }, WORD = { c: 'clubs', d: 'diamonds', h: 'hearts', s: 'spades' };
 const card = c => el('span', { cls: `card ${c[1]}`, 'aria-label': `${c[0]} of ${WORD[c[1]]}` }, c[0] + SUIT[c[1]]);
 const cap = s => s[0].toUpperCase() + s.slice(1);
+const BASE = location.pathname.replace(/\/*$/, '/');  // also works behind a proxy path such as /poke
 async function api(path, body) {
   let r;
   try {
-    r = await fetch('/api/' + path, body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    r = await fetch(BASE + 'api/' + path, body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   } catch { throw new Error('poke isn’t answering. Is it still running in the terminal?'); }
   const data = await r.json();
   if (!r.ok) throw new Error(data.error);

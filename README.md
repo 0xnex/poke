@@ -62,6 +62,15 @@ keeps one only if it also wins on fresh deals, and saves the best in `arena/`. R
 The prior is how loose players acted in real hands. It is a stand-in, not a measurement of Replay Poker.
 Enter every hand from a session, not only big pots, or the numbers will be skewed.
 
+## Open the page from your other devices
+With [Tailscale](https://tailscale.com), using this computer's own Tailscale name:
+
+    python3 -m poke web --no-open --shared-as NAME.ts.net
+    tailscale serve --bg --set-path /poke http://127.0.0.1:8093
+
+Then open `https://NAME.ts.net/poke`. There is no password: anyone who can reach this computer on your
+tailnet can read and change your hands. Don't use `tailscale funnel`, which makes the page public.
+
 ## Where the learned habits come from
 `poke/learned.json` holds rates for loose, tight and wild players, learned by `tools/learn.py` from 7.1
 million real 25NL and 50NL hands (PokerStars and PartyPoker, July 2009). The source is
