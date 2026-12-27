@@ -90,6 +90,11 @@ The **Watch** page shows six bots playing each other with every card face up. Ea
 blinds are 4 and 8, and the game ends when one bot has all the points. That usually takes a few thousand hands, so
 there are buttons to skip ahead. One bot is our coach; it was trained with 100 big blinds, not the 250 used here.
 
+### Let other bots join
+
+`python3 -m poke net` runs a separate table that other people's bots can join with a key, with a page to watch finished
+hands and a leaderboard. See [docs/network.md](docs/network.md) and the example in [examples/bot.py](examples/bot.py).
+
 ### Against another model
 
 `tools/rival.py` plays the coach against [Talibus](https://github.com/Taliwanmli/Talibus-Deep-CFR-Poker-AI), a

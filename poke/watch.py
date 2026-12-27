@@ -55,11 +55,21 @@ def hand(points, button, seed=None):
     if (not isinstance(points, list) or len(points) != size or any(type(x) is not int or x < 0 for x in points)
             or sum(points) != START * size or type(button) is not int or not 0 <= button < size):
         raise ValueError("bad table")
+    if sum(x > 0 for x in points) < 2:
+        raise practice.Illegal("This game is over. Start a new one.")
+    return run(CHAIRS, points, button, seed, lambda chair, *_: house(CHAIRS[chair][1]))
+
+
+def house(style):
+    return practice.coach() if style == "model" else practice.foes()[style]
+
+
+def run(chairs, points, button, seed, sit):
+    """Play one hand with any bots: `sit(chair, order, events)` returns the strategy for a chair."""
+    size = len(chairs)
     order, button = _order(points, button)
     n = len(order)
-    if n < 2:
-        raise practice.Illegal("This game is over. Start a new one.")
-    deal = arena.Deal(secrets.randbits(60) if seed is None else seed, n)
+    deal = arena.Deal(secrets.randbits(128) if seed is None else seed, n)
     views, events = [], []
 
     def noted(bot):
@@ -68,7 +78,7 @@ def hand(points, button, seed=None):
             return bot(v)
         return act
 
-    bots = [noted(practice.coach() if CHAIRS[c][1] == "model" else practice.foes()[CHAIRS[c][1]]) for c in order]
+    bots = [noted(sit(c, order, events)) for c in order]
     net = arena.play(deal, bots, events, [points[c] / BIG for c in order])
 
     left, bets, folded, frames = list(points), [0] * size, [], []
@@ -91,7 +101,7 @@ def hand(points, button, seed=None):
         bets[chair] += add
         if e.verb == "fold":
             folded.append(chair)
-        model = CHAIRS[chair][1] == "model"
+        model = chairs[chair][1] == "model"
         frame(street, actor=chair, verb=e.verb, amount=bets[chair] if e.verb in ("bet", "raise") else add,
               all_in=e.verb != "fold" and left[chair] == 0,
               strength=v.deal.strength(v.seat, v.street) if v.street else v.deal.pre[v.seat],
@@ -110,7 +120,7 @@ def hand(points, button, seed=None):
     players = [c for c in range(size) if points[c]]
     return {"button": button, "next": next(c for c in ((button + k) % size for k in range(1, size + 1)) if after[c]),
             "frames": frames, "points": after, "made": made,
-            "seats": [{"name": CHAIRS[c][0], "style": CHAIRS[c][1], "playing": c in players,
+            "seats": [{"name": chairs[c][0], "style": chairs[c][1], "playing": c in players,
                        "pos": SEATS[n][order.index(c)] if c in players else None,
                        "cards": show(deal.holes[order.index(c)]).split() if c in players else []} for c in range(size)]}
 
