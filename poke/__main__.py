@@ -171,16 +171,17 @@ def main():
     p.add_argument("--port", type=int, default=8093)
     p.add_argument("--no-open", action="store_true", help="don't open the browser")
     p.add_argument("--shared-as", metavar="NAME", help="also answer to this HTTPS name, for a private proxy such as tailscale serve")
-    p = sub.add_parser("net", help="a table that other people's bots can join")
-    p.add_argument("do", nargs="?", choices=["serve", "invite", "remove", "list"], default="serve")
-    p.add_argument("name", nargs="?", help="the bot to invite or remove")
+    p = sub.add_parser("net", help="tables that other people and their bots can join")
+    p.add_argument("do", nargs="?", choices=["serve", "invite", "link", "remove", "list"], default="serve",
+                   help="invite a bot, make a link for a person, remove either, or list them (default: run the tables)")
+    p.add_argument("name", nargs="?", help="the bot's name, or a note about the person")
     p.add_argument("--port", type=int, default=8094)
     p.add_argument("--shared-as", metavar="NAME:PORT", help="also answer to this HTTPS name, as for web")
     a = ap.parse_args()
     if a.cmd == "net":
         from . import net
-        if a.do in ("invite", "remove") and not a.name:
-            ap.error(f"net {a.do} needs a bot name")
+        if a.do in ("invite", "link", "remove") and not a.name:
+            ap.error(f"net {a.do} needs a name")
         return net.serve(a.port, a.shared_as) if a.do == "serve" else net.manage(a.do, a.name)
     if a.cmd == "web":
         from .web import serve

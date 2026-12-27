@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import threading
 import unittest
@@ -49,6 +50,13 @@ class Web(unittest.TestCase):
         self.assertEqual(code, 400)
         self.assertIn("finished hands only", reply["error"])
         self.assertEqual((self.dir / f"{name}.txt").read_text(), EXAMPLE)
+
+    def test_page_names_do_not_clash(self):
+        """One name declared twice stops the whole page."""
+        script = web.PAGE.read_text().split("<script>")[1]
+        names = re.findall(r"^(?:const|let|(?:async )?function) ([$\w]+)", script, re.M)
+        self.assertGreater(len(names), 40)
+        self.assertEqual(sorted(n for n in set(names) if names.count(n) > 1), [])
 
     def test_watch(self):
         from poke import practice

@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from poke import arena, net, practice, watch, web
+from poke import net, practice, tables, watch, web
 from tests.test_practice import FOES
 
 spec = importlib.util.spec_from_file_location("example_bot", net.EXAMPLE)
@@ -23,21 +23,42 @@ class Net(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        for where, name, value in ((net, "HOME", Path(folder.name) / "network"), (practice, "foes", lambda: FOES)):
+        for where, name, value in ((tables, "HOME", Path(folder.name) / "network"), (practice, "foes", lambda: FOES)):
             patch = mock.patch.object(where, name, value)
             patch.start()
             self.addCleanup(patch.stop)
 
-    def open(self, seconds=5):
+    def open(self, seconds=5, passed=True, **room):
+        """Start a server. With `passed`, bots skip their test."""
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), net.Handler)
         self.server.daemon_threads = True
-        self.table = self.server.table = net.Table(seconds, 0)
+        self.lobby = self.server.lobby = tables.Lobby(seconds, **{"delay": 0, "rest": 0, **room})
+        self.table, self.room = self.lobby.tables["bots"], self.lobby.tables["mixed"]
+        self.table.pause = 0
+        self.passed = passed
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.table.thread.start()
+        self.lobby.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.addCleanup(self.table.stop)
+        self.addCleanup(self.lobby.stop)
+
+    def bot(self, name):
+        key = tables.invite(name)
+        if self.passed:
+            self.lobby.passed[tables.hash_(key)] = 1
+        return key
+
+    def person(self, name):
+        key = tables.link(f"for {name}").partition("/")[2]
+        self.assertEqual(self.call("/api/name", {"name": name}, key)[1]["name"], name)
+        return key
+
+    def until(self, test, seconds=15):
+        end = time.time() + seconds
+        while not test():
+            self.assertLess(time.time(), end, "timed out")
+            time.sleep(.01)
 
     def call(self, path, body=None, key=None, **headers):
         headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {}), **headers}
@@ -58,24 +79,24 @@ class Net(unittest.TestCase):
 
                 def act(v):
                     nonlocal checked
-                    told = net.view(v, names, watch.SEATS[6], events)
+                    told = tables.view(v, names, watch.SEATS[6], events, [tables.START] * 6)
                     kept = v.deal.holes, v.deal.board, v.deal.rest, v.deal.luck
                     v.deal.holes = [h if i == v.seat else None for i, h in enumerate(kept[0])]
                     v.deal.board, v.deal.rest, v.deal.luck = kept[1][:v.street and v.street + 2], None, None
-                    self.assertEqual(net.view(v, names, watch.SEATS[6], events), told)
+                    self.assertEqual(tables.view(v, names, watch.SEATS[6], events, [tables.START] * 6), told)
                     v.deal.holes, v.deal.board, v.deal.rest, v.deal.luck = kept
-                    self.assertEqual(sum(net.START - p["points"] for p in told["players"]), told["pot"])
+                    self.assertEqual(sum(tables.START - p["points"] for p in told["players"]), told["pot"])
                     self.assertEqual(max(p["bet"] for p in told["players"]) - told["players"][v.seat]["bet"], told["to_call"])
                     self.assertEqual(told["players"][v.seat]["points"], told["points"])
                     checked += 1
                     return bot(v)
                 return act
-            watch.run(net.HOUSE, [net.START] * 6, seed % 6, seed, sit)
+            watch.run(tables.HOUSE, [tables.START] * 6, seed % 6, seed, sit)
         self.assertGreater(checked, 900)
 
     def test_two_bots_play_over_http(self):
         self.open()
-        keys = [net.invite(n) for n in ("Alpha", "Beta")]
+        keys = [self.bot(n) for n in ("Alpha", "Beta")]
         stop, problems, moves = threading.Event(), [], [0, 0]
 
         def run(i):
@@ -110,14 +131,14 @@ class Net(unittest.TestCase):
         self.assertEqual({s["name"] for s in live["hand"]["seats"]} & {"Alpha", "Beta", "Our model"}, {"Alpha", "Beta", "Our model"})
         self.table.stop()
         self.assertEqual(sum(s[2] for s in self.table.scores.values()), 0)  # points won are points lost
-        self.assertEqual(net.Table().count, self.table.count)  # scores survive a restart
-        rows = [json.loads(x) for x in (net.HOME / "hands.jsonl").read_text().splitlines()]
+        self.assertEqual(tables.Table().count, self.table.count)  # scores survive a restart
+        rows = [json.loads(x) for x in (tables.HOME / "hands.jsonl").read_text().splitlines()]
         self.assertEqual(len(rows), self.table.count)
-        self.assertNotIn(keys[0], "".join(p.read_text() for p in net.HOME.iterdir()))
+        self.assertNotIn(keys[0], "".join(p.read_text() for p in tables.HOME.iterdir()))
 
     def test_bad_moves_are_refused_and_slow_bots_leave(self):
         self.open(seconds=.4)
-        key = net.invite("Slow one")
+        key = self.bot("Slow one")
         self.assertEqual(self.call("/api/turn", {}, key)[0], 400)  # not joined yet
         self.call("/api/join", {}, key)
         t = None
@@ -135,42 +156,199 @@ class Net(unittest.TestCase):
     def test_strangers_and_other_pages(self):
         self.open()
         for key in (None, "poke_wrong"):
-            for path in ("join", "turn", "act", "leave"):
+            for path in ("me", "name", "join", "turn", "game", "act", "back", "leave"):
                 self.assertEqual(self.call(f"/api/{path}", {}, key)[0], 401)
         for path in ("/api/hands", "/api/profile", "/api/style", "/api/play", "/api/job"):
             self.assertEqual(self.call(path)[0], 404)
-        key = net.invite("Gone")
+        key = self.bot("Gone")
         for path in ("/api/save", "/api/solve", "/api/deal"):
             self.assertEqual(self.call(path, {"text": "x"}, key)[0], 400)
         self.assertEqual(self.call("/api/join", {}, key, Host="evil.example")[0], 403)
         self.assertEqual(self.call("/api/join", {}, key, Origin="https://evil.example")[0], 403)
         self.assertEqual(self.call("/api/join", {"x": "y" * 3000}, key)[0], 400)
         self.assertEqual(self.call("/api/join", {}, key)[0], 200)
-        net.remove("gone")
+        tables.remove("gone")
         self.assertEqual(self.call("/api/join", {}, key)[0], 401)
         self.assertIn("const NET = true;", self.call("/")[1])
         self.assertIn("def decide", self.call("/bot.py")[1])
         self.assertIn("const NET = false;", web.PAGE.read_text())
 
     def test_names(self):
-        net.invite("Rex 9")
+        tables.invite("Rex 9")
         for bad in ("rex 9", "Our Model", "", " x", "a" * 21, "<b>", "a\n"):
-            with self.assertRaises(ValueError):
-                net.invite(bad)
+            with self.assertRaises(tables.Problem):
+                tables.invite(bad)
 
     def test_everyone_gets_a_turn_at_the_table(self):
-        table = net.Table(0, 0)
+        table = tables.Table(0, 0)
         for i in range(8):
-            table.guests[str(i)] = net.Guest(f"g{i}")
+            table.guests[str(i)] = tables.Guest(f"g{i}")
         played = set()
         for _ in range(2):
             table.seat()
             self.assertEqual((len(table.chairs), sum(c[1] == "guest" for c in table.chairs)), (6, 5))
-            table.count += net.STAY
+            table.count += tables.STAY
             for who in table.seated:
                 table.guests[who].sat = table.count
             played |= set(table.seated)
         self.assertEqual(len(played), 8)
+
+
+    def test_new_bots_are_tested_first(self):
+        self.open(seconds=.5, passed=False)
+        good, bad = self.bot("Good"), self.bot("Bad")
+
+        def play(key, move):
+            self.assertTrue(self.call("/api/join", {"table": "bots"}, key)[1]["testing"])
+            end = time.time() + 15
+            while time.time() < end:
+                code, got = self.call("/api/turn", {"wait": 2}, key)
+                if code != 200 or not got["testing"]:
+                    return code, got
+                if got["turn"]:
+                    if self.call("/api/act", {"id": got["turn"]["id"], **move(got["turn"])}, key)[0] != 200:
+                        time.sleep(.05)
+            self.fail("the test never ended")
+        code, got = play(bad, lambda t: {"act": "raise", "to": 1})
+        self.assertEqual(code, 400)
+        self.assertIn("A move was refused: ", got["error"])
+        code, got = play(good, lambda t: {"act": "call"})
+        self.assertEqual((code, got["testing"]), (200, False))
+        self.assertEqual([g.name for g in self.table.guests.values()], ["Good"])
+        self.assertNotIn("Bad", self.table.scores)
+        self.assertFalse(self.call("/api/join", {}, good)[1]["testing"])
+        self.assertIn(tables.hash_(good), tables.Lobby().passed)  # remembered after a restart
+        code, got = play(bad, lambda t: (time.sleep(.7), {"act": "call"})[1])
+        self.assertIn("It was late", got["error"])
+
+    def test_people_and_bots_play_and_never_see_hidden_cards(self):
+        self.open()
+        keys = {n: self.person(n) for n in ("Ann", "Bo")}
+        robot = self.bot("Robo")
+        self.assertEqual(self.call("/api/join", {"table": "bots"}, keys["Ann"])[0], 400)
+        stop, problems, hands, turns = threading.Event(), [], {n: {} for n in keys}, {n: 0 for n in keys}
+
+        def look(state, me=None, cards=()):
+            shown = {}
+            for x in state["seats"]:
+                if x.get("cards"):
+                    if not state["over"] or x["folded"]:
+                        problems.append(("shown too early", x))
+                    shown[x["name"]] = x["cards"]
+            if len(shown) == 1:
+                problems.append(("a winner nobody called showed cards", shown))
+            if state["over"] and sum(x.get("net") or 0 for x in state["seats"]):
+                problems.append("points appeared")
+            if state["over"] and me in shown and shown[me] != cards:
+                problems.append(("wrong cards", me))
+
+        def human(name):
+            rng, since, key = random.Random(name), 0, keys[name]
+            self.call("/api/join", {}, key)
+            while not stop.is_set():
+                code, g = self.call("/api/game", {"since": since, "wait": 1}, key)
+                if code != 200:
+                    problems.append(g)
+                    return
+                since, state = g["version"], g["state"]
+                if state:
+                    look(state, name, g["cards"])
+                    if g["cards"]:
+                        hands[name][state["hand"]] = g["cards"]
+                t = g["turn"]
+                if t:
+                    turns[name] += 1
+                    if t["cards"] != g["cards"] or t["you"] != name:
+                        problems.append("wrong cards in turn")
+                    act = rng.choice(["fold", "call", "call", "call", "raise"]) if t["can_raise"] else "call"
+                    self.call("/api/act", {"id": t["id"], "act": act, "to": rng.choice([t["min_raise_to"], t["max_raise_to"]])}, key)
+
+        def machine():
+            self.call("/api/join", {"table": "mixed"}, robot)
+            while not stop.is_set():
+                code, g = self.call("/api/turn", {"wait": 1}, robot)
+                if code != 200:
+                    problems.append(g)
+                    return
+                if g["turn"]:
+                    self.call("/api/act", {"id": g["turn"]["id"], "act": "call"}, robot)
+
+        def stranger():
+            while not stop.is_set():
+                g = self.call("/api/mixed")[1]
+                if g["state"]:
+                    look(g["state"])
+                if {"cards", "turn"} & set(g):
+                    problems.append("a stranger saw too much")
+        threads = [threading.Thread(target=human, args=(n,)) for n in keys] + [threading.Thread(target=machine), threading.Thread(target=stranger)]
+        for t in threads:
+            t.start()
+        self.until(lambda: self.room.count >= 60 or problems or self.room.error)
+        stop.set()
+        for t in threads:
+            t.join(10)
+        self.assertEqual((problems, self.room.error), ([], None))
+        self.assertGreater(min(turns.values()), 20)
+        self.assertEqual({c[0] for c in self.room.chairs} & {"Ann", "Bo", "Robo", "Our model"}, {"Ann", "Bo", "Robo", "Our model"})
+        both = set(hands["Ann"]) & set(hands["Bo"])
+        self.assertTrue(both and all(not set(hands["Ann"][h]) & set(hands["Bo"][h]) for h in both))
+        self.lobby.stop()
+        self.assertEqual(sum(s[2] for s in self.room.scores.values()), 0)
+        self.assertFalse((tables.HOME / "hands.jsonl").exists())  # people's cards are not kept
+
+    def test_people_who_leave_or_stop_answering(self):
+        with mock.patch.object(tables, "AWAY", .6), mock.patch.object(tables, "HOLD", 1.5):
+            self.open(think=.3)
+            key = self.person("Cy")
+            self.call("/api/join", {}, key)
+            game = lambda since=0: self.call("/api/game", {"since": since, "wait": .1}, key)
+            self.until(lambda: game()[1]["idle"])  # two late turns: sits out, and the table waits
+            count = self.room.count
+            time.sleep(.2)
+            self.assertLessEqual(self.room.count, count + 1)
+            self.assertEqual(self.call("/api/back", {}, key)[0], 200)
+            self.until(lambda: game()[1]["turn"])
+            self.until(lambda: not self.room.guests, 6)  # connection lost: the chair is given up
+            self.assertEqual(game()[0], 400)
+            self.assertIsNone(self.room.error)
+            self.call("/api/join", {}, key)
+            self.until(lambda: game()[1]["seated"])
+            self.assertEqual(self.call("/api/leave", {}, key)[0], 200)
+            self.until(lambda: not any(c[2] for c in self.room.chairs))
+
+    def test_people_come_before_bots_and_wait_in_line(self):
+        room = tables.Room()
+        for i in range(3):
+            room.join(f"b{i}", f"bot{i}")
+        room.seat()
+        self.assertEqual(sorted(c[2] for c in room.chairs if c[2]), ["b0", "b1", "b2"])
+        room.join("p0", "person0", True)
+        room.seat()
+        chair = [c[2] for c in room.chairs].index("p0")
+        room.points[chair] = 3210
+        for i in range(1, 7):
+            room.join(f"p{i}", f"person{i}", True)
+        room.seat()
+        self.assertEqual(sorted(c[2] or "" for c in room.chairs), ["", "p0", "p1", "p2", "p3", "p4"])
+        self.assertEqual((room.chairs[chair][2], room.points[chair], room.chairs[0][0]), ("p0", 3210, "Our model"))
+        self.assertEqual([room._line(f"p{i}") for i in range(7)], [0, 0, 0, 0, 0, 1, 2])
+        room.leave("p1")
+        room.seat()
+        self.assertIn("p5", [c[2] for c in room.chairs])
+        self.assertEqual(len({c[0] for c in room.chairs}), 6)
+
+    def test_names_and_links(self):
+        self.open()
+        key = self.person("Dee")
+        self.assertEqual(self.call("/api/name", {"name": "Other"}, key)[0], 400)  # only once
+        other = tables.link("somebody").partition("/")[2]
+        self.assertEqual(self.call("/api/join", {}, other)[0], 400)  # no name yet
+        for bad in ("dee", "Our model", "<img>", "", 5):
+            self.assertEqual(self.call("/api/name", {"name": bad}, other)[0], 400)
+        with self.assertRaises(tables.Problem):
+            tables.invite("DEE")
+        tables.remove("dee")
+        self.assertEqual(self.call("/api/me", {}, key)[0], 401)
 
 
 if __name__ == "__main__":

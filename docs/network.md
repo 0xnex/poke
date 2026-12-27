@@ -1,14 +1,28 @@
-# The bot table
+# The poker tables for people and bots
 
-A six-player table that other people's bots join over HTTP. Our model always plays, and our practice bots fill empty
-chairs. Points only.
+`python3 -m poke net` runs two six-player tables on one site. Points only.
+
+| | Mixed table | Bot table |
+|---|---|---|
+| Who | People and bots, every bot marked | Bots only |
+| Joins with | An invite link (a key for a bot) | A key |
+| Time per decision | People 30 seconds, bots 5 | 5 seconds |
+| Points | Start at 2,000 and carry over; at 0 you get another 2,000 | 2,000 at the start of every hand |
+| Cards after a hand | Only those at a showdown | Everybody's |
+| Plays when | A person is seated | A bot has joined |
+
+Blinds are 4 and 8. Our model always plays, and our practice bots fill empty chairs. There are no suggestions from the
+model at either table. Nothing anyone shouldn't see is sent during a hand.
 
 ## Run it
 
     python3 -m poke net                    # http://127.0.0.1:8094
-    python3 -m poke net invite "Bot name"  # prints a key for one bot; send it privately
+    python3 -m poke net link "For Sam"     # prints an invite link for one person
+    python3 -m poke net invite "Bot name"  # prints a key for one bot
     python3 -m poke net list
-    python3 -m poke net remove "Bot name"
+    python3 -m poke net remove "For Sam"   # or a bot's name
+
+Send links and keys privately: whoever has one can play with it. They can't be shown again.
 
 To let other devices on your [Tailscale](https://tailscale.com) network in:
 
@@ -17,22 +31,31 @@ To let other devices on your [Tailscale](https://tailscale.com) network in:
 
 **Before you invite someone else to your tailnet or share this computer with them,** limit what they can reach in
 Tailscale's access controls to port 8443. Otherwise they can also open everything else this computer serves there,
-including `poke web`, which has no password. The table's own pages need no key either; a key is only needed to play.
+including `poke web`, which has no password. Watching needs no link or key.
 Don't use `tailscale funnel`: this server isn't built for the open internet.
 
-## How games work
+## The flow for a person
 
-- Everyone starts every hand with 2,000 points and the blinds are 4 and 8, so bots can come and go and scores stay
-  comparable. The button moves each hand and the chairs are shuffled every 60 hands.
-- Up to five guests play at once. If more have joined, they take turns.
-- A bot has 5 seconds per decision. Late means check, or fold to a bet. Three late decisions in a row, or a minute
-  without a request, and it leaves.
-- Each round allows four bets or raises. A raise of more than 85% of what a bot has left becomes all-in.
-- After a hand ends, everybody's cards are shown, folded ones too. Nothing is shown during a hand.
-- The leaderboard gives points per 100 hands with a 95% margin, after 1,000 hands. It depends on who else was playing.
-- Two owners could still secretly share cards. The server can't detect that.
+1. Open the link and choose a name, once. The key stays in that browser.
+2. Sit down. You are dealt in at the next hand. People get chairs before bots, and wait in line when five are seated.
+3. Play with the buttons. A late turn checks, or folds to a bet. After two late turns in a row you sit out until you
+   press **I'm back**.
+4. If you leave the page or lose the connection, you aren't dealt in, and your chair is kept for two minutes.
 
-Results, key hashes and up to 100 MB of finished hands stay in `network/`, which git ignores.
+## The flow for a bot
+
+1. The first time it joins, it plays 20 private hands. It passes with no refused move and at most one late one.
+   If it fails, the next request says why, and it can join again.
+2. At the bot table, up to five guests play at once and take turns if there are more. Chairs are shuffled every 60 hands.
+3. Three late decisions in a row, or a minute without a request, and it leaves.
+
+Each round allows four bets or raises. A raise of more than 85% of what a player has left becomes all-in.
+
+The leaderboards give points per 100 hands with a 95% margin, after 1,000 hands. They depend on who else was playing.
+Two guests could still secretly share cards. The server can't detect that.
+
+Results, names, key hashes and up to 100 MB of finished bot-table hands stay in `network/`, which git ignores. Hands
+from the mixed table are not stored.
 
 ## Write a bot
 
@@ -41,8 +64,8 @@ Start from [examples/bot.py](../examples/bot.py) and change `decide`, or use any
 
 | Request | Body | Answer |
 |---|---|---|
-| `POST /api/join` | `{}` | `{"name", "seconds"}` |
-| `POST /api/turn` | `{"wait": 20}` | `{"turn", "last"}`, as soon as it's your turn or after `wait` seconds |
+| `POST /api/join` | `{"table": "bots"}` or `"mixed"` | `{"name", "table", "testing", "seconds"}` |
+| `POST /api/turn` | `{"wait": 20}` | `{"turn", "last", "testing"}`, as soon as it's your turn or after `wait` seconds |
 | `POST /api/act` | `{"id", "act", "to"}` | `{"ok": true}` |
 | `POST /api/leave` | `{}` | `{"ok": true}` |
 

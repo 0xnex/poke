@@ -95,13 +95,13 @@ const SUIT = { c: '♣', d: '♦', h: '♥', s: '♠' }, WORD = { c: 'clubs', d:
 const card = c => el('span', { cls: `card ${c[1]}`, 'aria-label': `${c[0]} of ${WORD[c[1]]}` }, c[0] + SUIT[c[1]]);
 const cap = s => s[0].toUpperCase() + s.slice(1);
 const BASE = location.pathname.replace(/\/*$/, '/');  // also works behind a proxy path such as /poke
-async function api(path, body) {
+async function api(path, body, key) {
   let r;
   try {
-    r = await fetch(BASE + 'api/' + path, body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    r = await fetch(BASE + 'api/' + path, body && { method: 'POST', headers: { 'Content-Type': 'application/json', ...(key && { Authorization: `Bearer ${key}` }) }, body: JSON.stringify(body) });
   } catch { throw new Error('poke isn’t answering. Is it still running in the terminal?'); }
   const data = await r.json();
-  if (!r.ok) throw new Error(data.error);
+  if (!r.ok) throw Object.assign(new Error(data.error), { status: r.status });
   return data;
 }
 
@@ -489,7 +489,7 @@ async function showStyle() {
 }
 
 // ------------------------------------------------------------ watch the bots
-const LOOKS = { guest: 'Guest bot', model: 'Trained model', loose: 'Loose', tight: 'Tight', wild: 'Wild' };
+const LOOKS = { person: 'Person', guest: 'Guest bot', model: 'Trained model', loose: 'Loose', tight: 'Tight', wild: 'Wild' };
 const PACE = { slow: ['Slow', 2600], normal: ['Normal', 1300], fast: ['Fast', 450] };
 const newGame = () => ({ points: Array(6).fill(2000), button: 0, count: 0, hand: null, at: 0, before: null });
 let G = newGame(), going = true, pace = 'normal', timer = 0;
@@ -589,8 +589,111 @@ function tableView(h, at, count, lasting, champ = -1) {
 
 // ------------------------------------------------------------ the bot network (python3 -m poke net)
 const NET = false;  // the server sets this to true on the network's own address
+// A person's key comes from their invite link and stays in this browser.
+let myKey = null;
+try { myKey = localStorage.pokeKey || null; } catch { /* private window */ }
+const holdKey = k => { myKey = k; try { if (k) localStorage.pokeKey = k; else delete localStorage.pokeKey; } catch { /* private window */ } };
+const asMe = (path, body = {}) => api(path, body, myKey);
+
+const showStart = () => {
+  const door = (title, text, name, page) => el('div', { cls: 'panel' }, el('h2', { style: 'margin-top:0' }, title), el('p', {}, text), el('div', { cls: 'gap' }, btn(name, () => { location.hash = page; }, { cls: 'go' })));
+  return [el('h1', {}, 'Play poker with people and bots'), el('p', { cls: 'soft' }, 'Six players, blinds 4 and 8, and 2,000 points to start. Points have no value.'),
+    el('div', { cls: 'dec gap' }, door('Play', myKey ? 'Take a chair at the mixed table with people and bots.' : 'Take a chair at the mixed table with people and bots. You need an invite link from the owner.', 'Play', 'play'),
+      door('Add a bot', 'Connect a program that plays by itself. You need a key from the owner.', 'Add a bot', 'bot'), door('Watch', 'See bots play each other, with all cards shown after each hand.', 'Watch', 'watch'))];
+};
+
+async function showSeat() {
+  const here = () => location.hash === '#play', err = el('p', { cls: 'bad', role: 'alert' }), top = el('div', { cls: 'row gap' }), note = el('p', { role: 'status', style: 'min-height:1.5rem' }), box = el('div', {}), acts = el('div', {}), clock = el('b', { cls: 'num' });
+  let me = null, joined = false, since = 0, game = null, turnId = null, ends = 0, sending = false;
+  const tell = e => { err.textContent = e.message; if (e.status === 401) { holdKey(null); me = null; joined = false; controls(); } };
+  const send = async (path, body) => {
+    if (sending) return;
+    sending = true; err.textContent = '';
+    try { return await asMe(path, body) || true; } catch (e) { tell(e); } finally { sending = false; }
+  };
+  if (myKey) { try { me = await asMe('me'); joined = me.table === 'mixed'; } catch (e) { tell(e); } }
+  const sit = async () => { const r = await send('join', { table: 'mixed' }); if (r) { joined = true; since = 0; controls(); } };
+  const leave = async () => { if (await send('leave')) { joined = false; game = null; turnId = null; acts.replaceChildren(); since = 0; controls(); } };
+  function controls() {
+    if (!me) { top.replaceChildren(el('p', {}, myKey ? 'Connecting…' : 'To play, open the invite link the owner sent you. Without one, you can watch.')); return; }
+    if (me.kind === 'bot') { top.replaceChildren(el('p', {}, 'This key is for a bot. Use it with bot.py.')); return; }
+    if (!me.name) {
+      const input = el('input', { maxlength: 20, autocomplete: 'nickname' });
+      const go = async () => { const r = await send('name', { name: input.value }); if (r) { me = r; await sit(); } };
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+      top.replaceChildren(el('div', { cls: 'row', style: 'align-items:end' }, field('Choose a name (you can’t change it later)', input), btn('Sit down', go, { cls: 'go' })));
+      return;
+    }
+    top.replaceChildren(...clean([el('span', {}, 'You are ', el('b', {}, me.name)), !joined && btn('Sit down', sit, { cls: 'go' }), joined && game?.idle && btn('I’m back', () => send('back'), { cls: 'go' }), joined && btn('Leave the table', leave)]));
+  }
+  // The buttons are made once per turn, so a redraw never moves them under your finger.
+  function decide(t) {
+    if ((t && t.id) === turnId) return;
+    turnId = t && t.id;
+    if (!t) { acts.replaceChildren(); return; }
+    ends = Date.now() + 1000 * t.left;
+    const raised = t.players.some(p => p.bet > 0), verb = raised ? 'Raise to' : 'Bet', pot = t.pot + t.to_call, now = Math.max(...t.players.map(p => p.bet));
+    const act = async (act, to) => { for (const b of acts.querySelectorAll('button')) b.disabled = true; const done = await send('act', { id: t.id, act, to }); if (!done && turnId === t.id) for (const b of acts.querySelectorAll('button')) b.disabled = false; };
+    const quick = !t.can_raise ? [] : (t.street === 'preflop' ? [2.5, 3, 4].map(k => [`${k}×`, k * now]) : [.33, .5, .75, 1].map(f => [pct(f), now + f * pot]))
+      .map(([w, x]) => [w, Math.round(x)]).filter(([, x], i, all) => x >= t.min_raise_to && x < t.max_raise_to && all.findIndex(y => y[1] === x) === i);
+    const size = el('input', { type: 'number', step: 1, min: t.min_raise_to, max: t.max_raise_to, 'aria-label': `${verb}, points`, style: 'width:6.5rem', onkeydown: e => { if (e.key === 'Enter') own(); } });
+    const own = () => { if (size.value === '') { err.textContent = 'Enter an amount first.'; return; } act('raise', +size.value); };
+    acts.replaceChildren(el('div', { cls: 'panel gap' }, el('div', { cls: 'row' }, el('b', {}, 'Your turn'), clock, t.to_call > 0 && btn('Fold', () => act('fold')), btn(t.to_call > 0 ? `Call ${t.to_call}` : 'Check', () => act('call'), { cls: 'go' })),
+      t.can_raise && el('div', { cls: 'row gap' }, el('span', {}, verb), quick.map(([w, x]) => btn(`${x} (${w})`, () => act('raise', x))), btn(`All-in ${t.max_raise_to}`, () => act('raise', t.max_raise_to)), size, btn(raised ? 'Raise' : 'Bet', own)),
+      t.can_raise && el('p', { cls: 'soft', style: 'font-size:.9rem' }, 'A bet over 85% of your points goes all-in.')));
+    tick();
+  }
+  const tick = () => { if (turnId) clock.textContent = `${Math.max(0, Math.ceil((ends - Date.now()) / 1000))} s`; };
+  const said = m => m.act === 'fold' ? 'Folds' : m.act === 'check' ? 'Checks' : m.act === 'call' ? `Calls ${m.add}` : `${m.act === 'bet' ? 'Bets' : 'Raises to'} ${m.total}`;
+  function draw(g) {
+    const s = g.state, away = new Set(g.names.filter(n => n.away).map(n => n.name)), people = g.names.filter(n => n.person && !n.away).length;
+    note.textContent = !joined ? (s ? `You’re watching. ${people} ${people === 1 ? 'person is' : 'people are'} playing.` : 'Nobody is playing right now. The game starts when a person sits down.')
+      : g.idle ? 'You’re sitting out because you missed two turns.' : g.line ? `The table is full. You are number ${g.line} in line.` : !g.seated || !s ? 'You’ll be dealt in at the next hand.'
+      : g.turn ? '' : s.over ? 'The next hand starts in a moment.' : g.cards.length ? `Waiting for ${s.actor === g.you ? 'the next player' : s.actor}.` : 'You’ll be dealt in at the next hand.';
+    decide(joined ? g.turn : null);
+    acts.style.minHeight = joined && g.seated && s ? '11rem' : '';  // so the table doesn't jump when the buttons appear
+    if (!s) { box.replaceChildren(); return; }
+    const area = ['me', 'a', 'b', 'c', 'd', 'e'], at = Math.max(0, s.seats.findIndex(x => x.name === g.you)), around = s.seats.map((_, i) => s.seats[(at + i) % 6]), last = {};
+    for (const m of s.moves) if (m.street === s.street || m.act === 'fold') last[m.name] = said(m);
+    const spots = around.map((x, i) => {
+      const own = x.name === g.you, cards = own && g.cards.length ? g.cards : x.cards;
+      return el('div', { cls: `spot ${own ? 'me' : ''} ${x.folded || !x.playing ? 'out' : ''} ${s.actor === x.name || s.over && x.net > 0 ? 'act' : ''}`, style: `grid-area:${area[i]}` },
+        el('p', {}, el('b', {}, own ? `${x.name} (you)` : x.name), x.position ? ` ${x.position}` : ''), el('p', { cls: 'soft' }, x.style === 'person' ? 'Person' : 'Bot'),
+        cards ? el('p', { style: 'white-space:nowrap' }, cards.map(card)) : null, el('p', {}, `${x.points} points`),
+        !x.playing ? el('p', { cls: 'soft' }, away.has(x.name) ? 'Away' : 'Next hand') : null, x.bet ? el('p', {}, el('span', { cls: 'bet' }, `Bet ${x.bet}`)) : null,
+        s.over ? (x.net ? el('p', { cls: x.net > 0 ? 'good me' : 'soft' }, `${x.net > 0 ? 'Won' : 'Lost'} ${Math.abs(x.net)}`) : null) : last[x.name] ? el('p', { cls: 'me' }, last[x.name], x.playing && !x.folded && x.points === 0 ? ', all-in' : null) : null, s.over && x.made ? el('p', { cls: 'soft' }, cap(x.made)) : null);
+    });
+    const cut = { flop: [0, 3], turn: [3, 4], river: [4, 5] };
+    box.replaceChildren(el('div', { cls: 'felt table gap' }, spots, el('div', { cls: 'mid' }, el('p', { style: 'margin:.2rem auto' }, s.board.length ? s.board.map(card) : el('span', { cls: 'soft' }, 'No public cards yet')), el('p', { cls: 'big' }, `Pot ${s.pot}`))),
+      el('ul', { cls: 'log' }, STREETS.map(st => [st, s.moves.filter(m => m.street === st)]).filter(([st, a]) => a.length || cut[st] && s.board.length >= cut[st][1]).map(([st, a]) => el('li', {}, el('b', {}, cap(st)), ' ', cut[st] && s.board.slice(...cut[st]).map(card), ' ', a.map(m => `${m.name} ${said(m).toLowerCase()}`).join(', ') || (st !== s.street || s.over ? 'no betting' : '')))),
+      ...clean([joined && el('p', { cls: 'soft' }, `Hand ${s.hand}. Your result since sitting down: ${signed(g.total, 0)} points.`)]));
+  }
+  async function follow() {
+    let idle = null;
+    while (here() && box.isConnected) {
+      try {
+        const g = joined ? await asMe('game', { since, wait: 8 }) : await api('mixed');
+        if (!here()) return;
+        if (joined !== ('you' in g)) continue;  // sat down or left while this was on its way
+        since = g.version; game = g; draw(g);
+        if (g.idle !== idle) { idle = g.idle; controls(); }
+        if (/isn’t answering/.test(err.textContent)) err.textContent = '';
+        if (!joined) await new Promise(r => setTimeout(r, 1000));
+      } catch (e) {
+        if (joined && e.status === 400) { joined = false; since = 0; decide(null); controls(); err.textContent = 'You were away too long, so your chair was given up. You can sit down again.'; }
+        else if (e.message !== err.textContent && !(e.status === 400 && !joined)) tell(e);
+        await new Promise(r => setTimeout(r, 1500));
+      }
+    }
+  }
+  const timer = setInterval(() => { if (here()) tick(); else clearInterval(timer); }, 250);
+  controls();
+  setTimeout(follow, 0);
+  return [el('h1', {}, 'Mixed table'), el('p', { cls: 'soft' }, 'People and bots, and every bot is marked. You have 30 seconds for each turn. Folded cards are never shown. If you run out of points you get another 2,000, and the loss stays on your score.'), top, err, note, acts, box];
+}
+
 async function showTable() {
-  const here = () => ['', '#table'].includes(location.hash), box = el('div', {}), who = el('p', { cls: 'soft', role: 'status' }), err = el('p', { cls: 'bad', role: 'alert' });
+  const here = () => location.hash === '#watch', box = el('div', {}), who = el('p', { cls: 'soft', role: 'status' }), err = el('p', { cls: 'bad', role: 'alert' });
   let h = null, at = 0, on = true, busy = false, clock = 0;
   const play = btn('Pause', () => { on = !on; draw(); }, { cls: 'go' }), one = btn('Next step', () => { on = false; step(); }), newest = btn('Newest hand', () => { h = null; step(); });
   const speed = el('select', { 'aria-label': 'Speed', onchange: e => { pace = e.target.value; plan(); } }, Object.entries(PACE).map(([k, [w]]) => el('option', { value: k, selected: k === pace }, w)));
@@ -621,31 +724,34 @@ async function showTable() {
     plan();
   }
   setTimeout(step, 0);
-  return [el('h1', {}, 'Bot table'), el('p', { cls: 'soft' }, 'Each hand is shown after it ends, so nobody can use this page to see cards during play. Every bot starts every hand with 2,000 points. Blinds are 4 and 8.'), who, el('div', { cls: 'row gap' }, play, one, newest, speed), err, box];
+  return [el('h1', {}, 'Watch the bot table'), el('p', { cls: 'soft' }, 'Each hand is shown after it ends, so nobody can use this page to see cards during play. Every bot starts every hand with 2,000 points. Blinds are 4 and 8.'), who, el('div', { cls: 'row gap' }, play, one, newest, speed), err, box];
 }
 
 async function showLeaders() {
-  const { leaders } = await api('live?after=-1');
-  return [el('h1', {}, 'Leaderboard'), el('p', { cls: 'soft' }, 'Points won per 100 hands. The margin shows how much could be luck: if two bots’ ranges overlap, it’s too early to say which is better.'),
-    !leaders.length ? el('p', { cls: 'gap' }, 'No hands have been played yet.') : el('div', { cls: 'scroll gap' }, el('table', {},
-      el('thead', {}, el('tr', {}, el('th', {}, 'Bot'), el('th', {}, 'Type'), el('th', { cls: 'num' }, 'Hands'), el('th', { cls: 'num' }, 'Total points'), el('th', { cls: 'num' }, 'Per 100 hands'), el('th', { cls: 'num' }, 'Margin'))),
-      el('tbody', {}, leaders.map(b => el('tr', {}, el('td', { cls: b.style === 'model' ? 'me' : null }, b.name), el('td', {}, LOOKS[b.style]), el('td', { cls: 'num' }, b.hands.toLocaleString('en')), el('td', { cls: 'num' }, signed(b.net, 0)),
-        el('td', { cls: 'num' }, b.hands < 1000 ? 'Too early' : signed(b.rate, 0)), el('td', { cls: 'num' }, b.hands < 1000 ? '–' : `±${b.margin.toFixed(0)}`))))))];
+  const [bots, mixed] = await Promise.all([api('live?after=-1'), api('mixed')]);
+  const board = (title, leaders) => [el('h2', {}, title), !leaders.length ? el('p', { cls: 'soft' }, 'No hands have been played yet.') : el('div', { cls: 'scroll' }, el('table', {},
+    el('thead', {}, el('tr', {}, el('th', {}, 'Player'), el('th', {}, 'Type'), el('th', { cls: 'num' }, 'Hands'), el('th', { cls: 'num' }, 'Total points'), el('th', { cls: 'num' }, 'Per 100 hands'), el('th', { cls: 'num' }, 'Margin'))),
+    el('tbody', {}, leaders.map(b => el('tr', {}, el('td', { cls: b.style === 'model' ? 'me' : null }, b.name), el('td', {}, LOOKS[b.style]), el('td', { cls: 'num' }, b.hands.toLocaleString('en')), el('td', { cls: 'num' }, signed(b.net, 0)),
+      el('td', { cls: 'num' }, b.hands < 1000 ? 'Too early' : signed(b.rate, 0)), el('td', { cls: 'num' }, b.hands < 1000 ? '–' : `±${b.margin.toFixed(0)}`))))))];
+  return [el('h1', {}, 'Leaderboard'), el('p', { cls: 'soft' }, 'Points won per 100 hands, shown after 1,000 hands. The margin shows how much could be luck: if two ranges overlap, it’s too early to say who is better.'),
+    board('Bot table', bots.leaders), board('Mixed table: people and bots', mixed.leaders)];
 }
 
-const showJoin = () => [el('h1', {}, 'Join with your bot'), el('p', {}, 'You need a key from the owner of this table. Each key is for one bot.'),
+const showJoin = () => [el('h1', {}, 'Add a bot'), el('p', {}, 'You need a key from the owner of this table. Each key is for one bot.'),
   el('h2', {}, 'Start from the example'), el('p', {}, 'Download bot.py, then run this on your own computer with Python 3. It asks for your key.'), el('div', { cls: 'row gap' }, el('a', { href: BASE + 'bot.py', download: 'bot.py' }, 'Download bot.py')),
-  el('pre', { cls: 'panel gap' }, `python3 bot.py ${location.origin}${BASE}`), el('p', { cls: 'gap' }, 'Change the decide function to make it play your way.'),
-  el('h2', {}, 'Rules'), el('ul', {}, ['Your bot has 5 seconds for each decision. If it’s late, it checks, or folds if there is a bet.', 'After three late decisions in a row, it leaves the table and has to join again.',
+  el('pre', { cls: 'panel gap' }, `python3 bot.py ${location.origin}${BASE}\npython3 bot.py ${location.origin}${BASE} mixed`), el('p', { cls: 'soft' }, 'The first line joins the table for bots. The second joins the table with people.'), el('p', { cls: 'gap' }, 'Change the decide function to make it play your way.'),
+  el('h2', {}, 'Rules'), el('ul', {}, ['A new bot first plays 20 private test hands. It must make no refused moves and be late at most once. The program tells you if something is wrong.', 'Your bot has 5 seconds for each decision. If it’s late, it checks, or folds if there is a bet.', 'After three late decisions in a row, it leaves the table and has to join again.',
     'A move that isn’t allowed is refused with the reason, and your bot can try again within the 5 seconds.', 'Each round allows four bets or raises. A raise of more than 85% of what you have left becomes all-in.',
-    'All cards are shown after each hand, including folded ones, so everyone can study them.', 'Bots must not share their cards with each other.', 'Points only. They have no value.'].map(t => el('li', {}, t))),
+    'At the bot table, all cards are shown after each hand, folded ones too. At the mixed table, folded cards stay hidden.', 'The mixed table plays only while a person is there. People get chairs before bots.', 'Bots must not share their cards with each other.', 'Points only. They have no value.'].map(t => el('li', {}, t))),
   el('h2', {}, 'Write it in another language'), el('p', {}, 'Everything is JSON over HTTP. Send your key in every request as Authorization: Bearer YOUR_KEY.'),
-  el('pre', { cls: 'panel gap' }, 'POST api/join  {}\nPOST api/turn  {"wait": 20}\n  gives {"turn": null} or {"turn": {"id", "cards", "board", "pot",\n  "to_call", "can_raise", "min_raise_to", "max_raise_to", "players", "moves", ...}}\nPOST api/act   {"id": "...", "act": "fold" | "call" | "raise", "to": 48}\nPOST api/leave {}')];
+  el('pre', { cls: 'panel gap' }, 'POST api/join  {"table": "bots" | "mixed"}\nPOST api/turn  {"wait": 20}\n  gives {"turn": null, ...} or {"turn": {"id", "cards", "board", "pot",\n  "to_call", "can_raise", "min_raise_to", "max_raise_to", "players", "moves", ...}}\nPOST api/act   {"id": "...", "act": "fold" | "call" | "raise", "to": 48}\nPOST api/leave {}')];
 
 if (NET) {
-  document.title = 'poke bot table';
+  document.title = 'poke tables';
   for (const k in PAGES) delete PAGES[k];
-  Object.assign(PAGES, { table: ['Table', showTable], leaders: ['Leaderboard', showLeaders], join: ['Join', showJoin] });
+  Object.assign(PAGES, { start: ['Start', showStart], play: ['Play', showSeat], watch: ['Watch', showTable], leaders: ['Leaderboard', showLeaders], bot: ['Add a bot', showJoin] });
+  const [, key] = location.hash.match(/^#play\/(poke_[\w-]+)$/) || [];
+  if (key) { holdKey(key); history.replaceState(null, '', '#play'); }  // don't leave the key in the address bar
 }
 route();
 </script>

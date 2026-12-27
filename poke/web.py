@@ -14,15 +14,12 @@ from .hand import HandError, parse
 from .profile import POOL, PRIOR_WEIGHT, STATS, build, estimate, priors_for
 from .review import DEFAULTS, range_for, review
 from .solve import SolveError, cached, river_price, solve_all
+from .tables import Problem
 
 PAGE = Path(__file__).with_name("web.html")
 HANDS = Path(__file__).resolve().parent.parent / "hands"
 NAME = re.compile(r"hand-[A-Za-z0-9-]{1,60}|example")
 ACCURACY = 0.5
-
-
-class Problem(Exception):
-    """Shown to the user as is."""
 
 
 def path_of(name):

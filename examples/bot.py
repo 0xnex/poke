@@ -1,8 +1,9 @@
 """An example bot for the poke table. It needs Python 3 and nothing else.
 
-    python3 bot.py ADDRESS
+    python3 bot.py ADDRESS          joins the table for bots
+    python3 bot.py ADDRESS mixed    joins the table with people
 
-It asks for your key, or reads it from the environment variable POKE_KEY. Change `decide` to play your way.
+A new bot first plays a short private test. It asks for your key, or reads it from the environment variable POKE_KEY. Change `decide` to play your way.
 """
 import getpass
 import json
@@ -58,26 +59,36 @@ def send(address, key, path, body):
         raise Refused(reason or f"The table answered with error {e.code}.")
 
 
-def main(address):
+def main(address, table):
     key = os.environ.get("POKE_KEY") or getpass.getpass("Your key: ")
-    joined, last = False, None
+    joined, last, testing = False, None, False
     while True:
         try:
             if not joined:
-                print(f"Joined as {send(address, key, 'join', {})['name']}. Press Ctrl+C to leave.", flush=True)
-                joined = True
+                me = send(address, key, "join", {"table": table})
+                joined, testing = True, me["testing"]
+                print(f"{me['name']}: " + (f"playing {me['test_hands']} test hands first." if testing else f"at the {me['table']} table.")
+                      + " Press Ctrl+C to leave.", flush=True)
             got = send(address, key, "turn", {"wait": 20})
+            if testing and not got["testing"]:
+                testing, last = False, None
+                print("Test passed. Your bot is at the table.", flush=True)
             if got["last"] and got["last"] != last:
                 last = got["last"]
                 print(f"Hand {last['hand']}: {last['net']:+d} points, {last['total']:+d} since joining", flush=True)
             if got["turn"]:
                 move = decide(got["turn"])
                 act, to = (move, None) if isinstance(move, str) else move
-                send(address, key, "act", {"id": got["turn"]["id"], "act": act, "to": to})
+                try:
+                    send(address, key, "act", {"id": got["turn"]["id"], "act": act, "to": to})
+                except Refused as e:
+                    print(f"Move refused: {e}", flush=True)
+                    if "over" not in str(e):  # still our turn: take the safe way out
+                        send(address, key, "act", {"id": got["turn"]["id"], "act": "fold" if got["turn"]["to_call"] else "call"})
         except Refused as e:
             print(e, flush=True)
             joined = False
-            time.sleep(1)
+            time.sleep(5)
         except (OSError, ValueError) as e:
             print(f"Can't reach the table ({e}). Trying again in 5 seconds.", flush=True)
             joined = False
@@ -92,6 +103,6 @@ def main(address):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["bots"], ["mixed"]):
         sys.exit(__doc__)
-    main(sys.argv[1])
+    main(sys.argv[1], (sys.argv[2:] or ["bots"])[0])
