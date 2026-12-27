@@ -59,10 +59,12 @@ pre,textarea{font:.9rem/1.5 ui-monospace,Menlo,monospace}pre{overflow-x:auto;mar
 .spot.me .card{font-size:1.25rem}
 @media(max-width:40rem){.felt{grid-template-areas:"b c d" "mid mid mid" "a me e";gap:.35rem}.spot{padding:.35rem .4rem;font-size:.82rem;min-height:7rem}.spot.me .card{font-size:1rem}}
 .good{color:var(--accent)}
+.tag{display:inline-block;padding:0 .5em;border:1px solid var(--line);border-radius:1em;font-size:.85em;color:var(--soft)}.tag.person{border-color:var(--accent);background:var(--wash);color:var(--accent);font-weight:650}
+details.panel{margin-top:.5rem;padding:.6rem .8rem}details.panel summary>span{margin-right:.8rem}
 .bet{display:inline-block;padding:0 .5em;border-radius:1em;background:var(--accent);color:var(--on);font-weight:650}
 .table .spot{min-height:9.2rem;border-width:2px}.table .spot .card{font-size:1.1rem}
 .table .mid{align-self:center}.table .big{margin:.3rem auto}
-@media(max-width:40rem){.table .spot{min-height:9.6rem}.table .spot .card{font-size:.92rem;min-width:1.9em;margin-right:.1em}}
+@media(max-width:40rem){details.panel th,details.panel td{padding:.35rem .25rem;font-size:.9rem}.table .spot{min-height:9.6rem}.table .spot .card{font-size:.92rem;min-width:1.9em;margin-right:.1em}}
 .big{font-size:2rem;font-weight:650;line-height:1.2}
 summary{cursor:pointer}a{color:var(--accent)}
 </style>
@@ -595,6 +597,47 @@ try { myKey = localStorage.pokeKey || null; } catch { /* private window */ }
 const holdKey = k => { myKey = k; try { if (k) localStorage.pokeKey = k; else delete localStorage.pokeKey; } catch { /* private window */ } };
 const asMe = (path, body = {}) => api(path, body, myKey);
 
+const tag = kind => el('span', { cls: `tag ${kind}` }, kind === 'person' ? 'Person' : 'Bot');
+
+// One player's own hands. The server only gives a key its own history.
+async function showHistory() {
+  const box = el('div', {}), err = el('p', { cls: 'bad', role: 'alert' }), NAMES = { bots: 'Bot table', mixed: 'Mixed table' };
+  const past = ([, name, act, n]) => `${name} ${act === 'fold' ? 'folds' : act === 'check' ? 'checks' : act === 'call' ? `calls ${n}` : act === 'bet' ? `bets ${n}` : `raises to ${n}`}`;
+  const cut = { flop: [0, 3], turn: [3, 4], river: [4, 5] };
+  const row = h => {
+    const me = h.players.find(p => p.name === h.you), people = h.players.filter(p => p.kind === 'person').length;
+    return el('details', { cls: 'panel' },
+      el('summary', {}, el('span', { cls: me.net > 0 ? 'good me' : 'me' }, me.net ? signed(me.net, 0) : 'Even'), el('span', {}, me.cards.map(card)), el('span', {}, h.board.map(card)),
+        el('span', { cls: 'soft' }, `${NAMES[h.table]}, hand ${h.hand}, ${new Date(1000 * h.time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. ${people} ${people === 1 ? 'person' : 'people'}, ${h.players.length - people} bots`)),
+      el('div', { cls: 'scroll gap' }, el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Player'), el('th', {}, 'Type'), el('th', { cls: 'num' }, 'Result'), el('th', {}, 'Cards'))),
+        el('tbody', {}, h.players.map(p => el('tr', {}, el('td', { cls: p.name === h.you ? 'me' : null }, p.name === h.you ? `${p.name} (you)` : p.name, el('span', { cls: 'soft' }, ` ${p.position}`)), el('td', {}, tag(p.kind)), el('td', { cls: 'num' }, p.net ? signed(p.net, 0) : '0'),
+          el('td', {}, p.cards && el('span', { style: 'white-space:nowrap' }, p.cards.map(card)), el('span', { cls: 'soft' }, p.folded ? ' Folded' : p.made ? ` ${cap(p.made)}` : p.cards ? null : 'Not shown'))))))),
+      el('ul', { cls: 'log' }, STREETS.map(st => [st, h.moves.filter(m => m[0] === st)]).filter(([st, a]) => a.length || cut[st] && h.board.length >= cut[st][1]).map(([st, a]) => el('li', {}, el('b', {}, cap(st)), ' ', cut[st] && h.board.slice(...cut[st]).map(card), ' ', a.map(past).join(', ') || 'no betting'))));
+  };
+  async function open(key) {
+    const list = el('div', { cls: 'gap' }), more = btn('Show older hands', () => load());
+    let skip = 0;
+    async function load() {
+      err.textContent = ''; more.disabled = true;
+      try {
+        const h = await api('history', { skip }, key);
+        if (!skip) box.replaceChildren(...clean([el('p', { cls: 'gap', style: 'font-size:1.15rem' }, el('b', {}, h.name || 'No name yet'), ' ', tag(h.kind)),
+          Object.entries(h.totals).filter(([, t]) => t).map(([k, t]) => el('p', {}, `${NAMES[k]}: ${t.hands.toLocaleString('en')} ${t.hands === 1 ? 'hand' : 'hands'}, ${signed(t.net, 0)} points. `, t.hands < 1000 ? el('span', { cls: 'soft' }, 'After 1,000 hands you’ll see a rate per 100 hands. Before that it’s mostly luck.') : `${signed(t.rate, 0)} per 100 hands (±${t.margin.toFixed(0)}).`)),
+          !h.hands.length && el('p', { cls: 'soft' }, 'No hands yet. They appear here after you play.'), list, more]));
+        skip += h.hands.length; list.append(...h.hands.map(row)); more.hidden = !h.more;
+      } catch (e) { err.textContent = e.message; }
+      more.disabled = false;
+    }
+    await load();
+  }
+  const other = el('input', { type: 'password', autocomplete: 'off', style: 'width:16rem' }), go = () => { if (other.value.trim()) open(other.value.trim()); };
+  other.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  if (myKey) await open(myKey);
+  return [el('h1', {}, 'History'), el('p', { cls: 'soft' }, 'Only you can see your history here. It has your cards, the public cards, every move and who was a person or a bot. At the mixed table, other players’ folded cards are never included.'),
+    !myKey && el('p', {}, 'To see your hands, open your invite link first.'), err, box,
+    el('details', { cls: 'gap', style: 'margin-top:1.5rem' }, el('summary', {}, 'See a bot’s history'), el('div', { cls: 'row gap', style: 'align-items:end' }, field('The bot’s key', other), btn('Show', go)))];
+}
+
 const showStart = () => {
   const door = (title, text, name, page) => el('div', { cls: 'panel' }, el('h2', { style: 'margin-top:0' }, title), el('p', {}, text), el('div', { cls: 'gap' }, btn(name, () => { location.hash = page; }, { cls: 'go' })));
   return [el('h1', {}, 'Play poker with people and bots'), el('p', { cls: 'soft' }, 'Six players, blinds 4 and 8, and 2,000 points to start. Points have no value.'),
@@ -658,7 +701,7 @@ async function showSeat() {
     const spots = around.map((x, i) => {
       const own = x.name === g.you, cards = own && g.cards.length ? g.cards : x.cards;
       return el('div', { cls: `spot ${own ? 'me' : ''} ${x.folded || !x.playing ? 'out' : ''} ${s.actor === x.name || s.over && x.net > 0 ? 'act' : ''}`, style: `grid-area:${area[i]}` },
-        el('p', {}, el('b', {}, own ? `${x.name} (you)` : x.name), x.position ? ` ${x.position}` : ''), el('p', { cls: 'soft' }, x.style === 'person' ? 'Person' : 'Bot'),
+        el('p', {}, el('b', {}, own ? `${x.name} (you)` : x.name), x.position ? ` ${x.position}` : ''), el('p', {}, tag(x.style === 'person' ? 'person' : 'bot')),
         cards ? el('p', { style: 'white-space:nowrap' }, cards.map(card)) : null, el('p', {}, `${x.points} points`),
         !x.playing ? el('p', { cls: 'soft' }, away.has(x.name) ? 'Away' : 'Next hand') : null, x.bet ? el('p', {}, el('span', { cls: 'bet' }, `Bet ${x.bet}`)) : null,
         s.over ? (x.net ? el('p', { cls: x.net > 0 ? 'good me' : 'soft' }, `${x.net > 0 ? 'Won' : 'Lost'} ${Math.abs(x.net)}`) : null) : last[x.name] ? el('p', { cls: 'me' }, last[x.name], x.playing && !x.folded && x.points === 0 ? ', all-in' : null) : null, s.over && x.made ? el('p', { cls: 'soft' }, cap(x.made)) : null);
@@ -689,7 +732,7 @@ async function showSeat() {
   const timer = setInterval(() => { if (here()) tick(); else clearInterval(timer); }, 250);
   controls();
   setTimeout(follow, 0);
-  return [el('h1', {}, 'Mixed table'), el('p', { cls: 'soft' }, 'People and bots, and every bot is marked. You have 30 seconds for each turn. Folded cards are never shown. If you run out of points you get another 2,000, and the loss stays on your score.'), top, err, note, acts, box];
+  return [el('h1', {}, 'Mixed table'), el('p', { cls: 'soft' }, 'People and bots, and every bot is marked. You have 30 seconds for each turn. Folded cards are never shown. If you run out of points you get another 2,000, and the loss stays on your score. Your hands are saved in your private History.'), top, err, note, acts, box];
 }
 
 async function showTable() {
@@ -731,7 +774,7 @@ async function showLeaders() {
   const [bots, mixed] = await Promise.all([api('live?after=-1'), api('mixed')]);
   const board = (title, leaders) => [el('h2', {}, title), !leaders.length ? el('p', { cls: 'soft' }, 'No hands have been played yet.') : el('div', { cls: 'scroll' }, el('table', {},
     el('thead', {}, el('tr', {}, el('th', {}, 'Player'), el('th', {}, 'Type'), el('th', { cls: 'num' }, 'Hands'), el('th', { cls: 'num' }, 'Total points'), el('th', { cls: 'num' }, 'Per 100 hands'), el('th', { cls: 'num' }, 'Margin'))),
-    el('tbody', {}, leaders.map(b => el('tr', {}, el('td', { cls: b.style === 'model' ? 'me' : null }, b.name), el('td', {}, LOOKS[b.style]), el('td', { cls: 'num' }, b.hands.toLocaleString('en')), el('td', { cls: 'num' }, signed(b.net, 0)),
+    el('tbody', {}, leaders.map(b => el('tr', {}, el('td', { cls: b.style === 'model' ? 'me' : null }, b.name), el('td', {}, tag(b.kind), b.kind === 'bot' && b.style !== 'guest' ? ` ${LOOKS[b.style]}` : null), el('td', { cls: 'num' }, b.hands.toLocaleString('en')), el('td', { cls: 'num' }, signed(b.net, 0)),
       el('td', { cls: 'num' }, b.hands < 1000 ? 'Too early' : signed(b.rate, 0)), el('td', { cls: 'num' }, b.hands < 1000 ? '–' : `±${b.margin.toFixed(0)}`))))))];
   return [el('h1', {}, 'Leaderboard'), el('p', { cls: 'soft' }, 'Points won per 100 hands, shown after 1,000 hands. The margin shows how much could be luck: if two ranges overlap, it’s too early to say who is better.'),
     board('Bot table', bots.leaders), board('Mixed table: people and bots', mixed.leaders)];
@@ -749,7 +792,7 @@ const showJoin = () => [el('h1', {}, 'Add a bot'), el('p', {}, 'You need a key f
 if (NET) {
   document.title = 'poke tables';
   for (const k in PAGES) delete PAGES[k];
-  Object.assign(PAGES, { start: ['Start', showStart], play: ['Play', showSeat], watch: ['Watch', showTable], leaders: ['Leaderboard', showLeaders], bot: ['Add a bot', showJoin] });
+  Object.assign(PAGES, { start: ['Start', showStart], play: ['Play', showSeat], watch: ['Watch', showTable], history: ['History', showHistory], leaders: ['Leaderboard', showLeaders], bot: ['Add a bot', showJoin] });
   const [, key] = location.hash.match(/^#play\/(poke_[\w-]+)$/) || [];
   if (key) { holdKey(key); history.replaceState(null, '', '#play'); }  // don't leave the key in the address bar
 }

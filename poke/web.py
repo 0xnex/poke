@@ -4,6 +4,7 @@ import re
 import threading
 import webbrowser
 from datetime import datetime
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -20,6 +21,12 @@ PAGE = Path(__file__).with_name("web.html")
 HANDS = Path(__file__).resolve().parent.parent / "hands"
 NAME = re.compile(r"hand-[A-Za-z0-9-]{1,60}|example")
 ACCURACY = 0.5
+
+
+@lru_cache(1)
+def page():
+    """Read once, so editing the file can't break a running server."""
+    return PAGE.read_bytes()
 
 
 def path_of(name):
@@ -215,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         if url.path == "/" and self.ours():
-            self.reply(PAGE.read_bytes(), kind="text/html")
+            self.reply(page(), kind="text/html")
             return
         name = parse_qs(url.query).get("name", [""])[0]
         routes = {"/api/hands": list_hands, "/api/hand": lambda: show_hand(name), "/api/profile": profile,

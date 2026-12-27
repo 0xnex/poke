@@ -54,8 +54,18 @@ Each round allows four bets or raises. A raise of more than 85% of what a player
 The leaderboards give points per 100 hands with a 95% margin, after 1,000 hands. They depend on who else was playing.
 Two guests could still secretly share cards. The server can't detect that.
 
-Results, names, key hashes and up to 100 MB of finished bot-table hands stay in `network/`, which git ignores. Hands
-from the mixed table are not stored.
+## History, and who is a person
+
+Every guest has a private **History**, opened with their own link or key: up to 10 MB of their latest hands (thousands), each with
+their cards, the board, every move, the results, and whether each player was a person or a bot. Mixed-table history leaves
+out other players' folded cards. Bots can read theirs with `POST /api/history` and `{"skip": 0}`.
+
+A player counts as a person or a bot because of what the owner sent them: `link` makes a person, `invite` makes a bot.
+Someone could still let a program play through a person's link; the server doesn't detect that.
+
+Results, names, key hashes, histories and up to 100 MB of finished bot-table hands stay in `network/` on this computer,
+which git ignores. The owner could open those files, so tell your guests their hands are saved. Taking back an invitation
+doesn't delete its history.
 
 ## Write a bot
 

@@ -134,7 +134,7 @@ class Net(unittest.TestCase):
         self.assertEqual(tables.Table().count, self.table.count)  # scores survive a restart
         rows = [json.loads(x) for x in (tables.HOME / "hands.jsonl").read_text().splitlines()]
         self.assertEqual(len(rows), self.table.count)
-        self.assertNotIn(keys[0], "".join(p.read_text() for p in tables.HOME.iterdir()))
+        self.assertNotIn(keys[0], "".join(p.read_text() for p in tables.HOME.rglob("*") if p.is_file()))
 
     def test_bad_moves_are_refused_and_slow_bots_leave(self):
         self.open(seconds=.4)
@@ -156,7 +156,7 @@ class Net(unittest.TestCase):
     def test_strangers_and_other_pages(self):
         self.open()
         for key in (None, "poke_wrong"):
-            for path in ("me", "name", "join", "turn", "game", "act", "back", "leave"):
+            for path in ("me", "history", "name", "join", "turn", "game", "act", "back", "leave"):
                 self.assertEqual(self.call(f"/api/{path}", {}, key)[0], 401)
         for path in ("/api/hands", "/api/profile", "/api/style", "/api/play", "/api/job"):
             self.assertEqual(self.call(path)[0], 404)
@@ -294,7 +294,33 @@ class Net(unittest.TestCase):
         self.assertTrue(both and all(not set(hands["Ann"][h]) & set(hands["Bo"][h]) for h in both))
         self.lobby.stop()
         self.assertEqual(sum(s[2] for s in self.room.scores.values()), 0)
-        self.assertFalse((tables.HOME / "hands.jsonl").exists())  # people's cards are not kept
+        self.assertFalse((tables.HOME / "hands.jsonl").exists())  # no shared record of folded cards
+        self.check_history(keys, robot, hands)
+
+    def check_history(self, keys, robot, hands):
+        lobby = tables.Lobby()
+        for key, name in [*((k, n) for n, k in keys.items()), (robot, "Robo")]:
+            who = lobby.who(key)
+            got, skip = [], 0
+            while True:
+                page = lobby.history(who, skip)
+                got, skip = got + page["hands"], skip + len(page["hands"])
+                if not page["more"]:
+                    break
+            self.assertEqual((page["name"], page["kind"]), (name, "bot" if name == "Robo" else "person"))
+            self.assertEqual(len(got), page["totals"]["mixed"]["hands"])
+            self.assertEqual([h["hand"] for h in got], sorted((h["hand"] for h in got), reverse=True))
+            self.assertEqual(sum(p["net"] for h in got for p in h["players"] if p["name"] == name), page["totals"]["mixed"]["net"])
+            for h in got:
+                self.assertEqual(h["you"], name)
+                for p in h["players"]:
+                    self.assertEqual(p["kind"], "person" if p["name"] in keys else "bot")
+                    if p["name"] == name:
+                        self.assertEqual(p["cards"], hands.get(name, {}).get(h["hand"], p["cards"]))
+                    elif p["cards"]:
+                        self.assertTrue(p["made"] and not p["folded"])  # shown at a showdown
+                    if p["folded"] and p["name"] != name:
+                        self.assertIsNone(p["cards"])
 
     def test_people_who_leave_or_stop_answering(self):
         with mock.patch.object(tables, "AWAY", .6), mock.patch.object(tables, "HOLD", 1.5):
@@ -336,6 +362,17 @@ class Net(unittest.TestCase):
         room.seat()
         self.assertIn("p5", [c[2] for c in room.chairs])
         self.assertEqual(len({c[0] for c in room.chairs}), 6)
+
+    def test_history_keeps_the_latest_hands(self):
+        path = tables.HOME / "history" / "x.jsonl"
+        for i in range(100):
+            tables._append(path, {"i": i}, 200)
+        hands, more = tables.recall("x", 0, 5)
+        self.assertEqual(([h["i"] for h in hands], more), ([99, 98, 97, 96, 95], True))
+        self.assertEqual(tables.recall("x", 5, 2)[0][0]["i"], 94)
+        self.assertEqual(tables.recall("x", 1000), ([], False))
+        self.assertEqual(tables.recall("nobody", 0), ([], False))
+        self.assertLess(sum(p.stat().st_size for p in path.parent.iterdir()), 600)
 
     def test_names_and_links(self):
         self.open()

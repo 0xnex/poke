@@ -21,6 +21,7 @@ SECONDS, LATE, GONE, STAY = 5, 3, 60, 60  # bots: per decision; late in a row; s
 THINK, AWAY, HOLD = 30, 12, 120  # people: per decision; silent before they count as away; how long the seat is kept
 TEST = 20  # hands a new bot plays first
 LOG = 50_000_000  # bytes of finished bot hands kept per file; there are at most two files
+PAST = 5_000_000  # the same for each guest's own history
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,19}")
 
 
@@ -96,6 +97,50 @@ def remove(name):
             write(HOME / file, left)
     if not found:
         raise Problem("Nobody with that name was invited.")
+
+
+# ---------------------------------------------------------------- history
+
+def _append(path, row, limit):
+    """Add a line; a full file becomes the older one, replacing the one before it."""
+    for folder in (HOME, path.parent):
+        folder.mkdir(mode=0o700, exist_ok=True)
+    if path.exists() and path.stat().st_size > limit:
+        path.replace(path.with_name(f"{path.stem}-older.jsonl"))
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as f:
+        f.write(json.dumps(row, separators=(",", ":")) + "\n")
+
+
+def kind(style):
+    return "person" if style == "person" else "bot"
+
+
+def remember(table, number, chairs, done, everything):
+    """Save the hand for each guest who played it, with only the cards that guest was shown."""
+    end, now = done["frames"][-1], int(time.time())
+    playing = [i for i, s in enumerate(done["seats"]) if s["playing"]]
+    moves = [[f["street"], chairs[f["actor"]][0], f["verb"], f["bets"][f["actor"]] if f["verb"] in ("bet", "raise") else f["amount"]]
+             for f in done["frames"] if "actor" in f]
+    for me in playing:
+        who = chairs[me][2]
+        if who:
+            players = [{"name": chairs[i][0], "kind": kind(chairs[i][1]), "guest": bool(chairs[i][2]), "position": done["seats"][i]["pos"],
+                        "net": end["net"][i], "folded": i in end["folded"], "made": done["made"].get(i),
+                        "cards": done["seats"][i]["cards"] if i == me or everything or i in done["made"] else None} for i in playing]
+            _append(HOME / "history" / f"{who}.jsonl", {"table": table, "hand": number, "time": now, "you": chairs[me][0],
+                                                        "board": end["board"], "pot": end["pot"], "players": players, "moves": moves}, PAST)
+
+
+def recall(who, skip, count=25):
+    """([hands, newest first], whether there are more)"""
+    lines = []
+    for name in (f"{who}-older.jsonl", f"{who}.jsonl"):
+        path = HOME / "history" / name
+        if path.exists():
+            lines += path.read_text().splitlines()
+    end = max(0, len(lines) - skip)
+    start = max(0, end - count)
+    return [json.loads(x) for x in reversed(lines[start:end])], start > 0
 
 
 # ---------------------------------------------------------------- the table
@@ -218,7 +263,7 @@ class Table:
             rows = []
             for name, (style, n, total, squares) in self.scores.items():
                 rate, margin = arena._rate(total, squares, n)
-                rows.append({"name": name, "style": style, "hands": n, "net": total, "rate": rate, "margin": margin})
+                rows.append({"name": name, "style": style, "kind": kind(style), "hands": n, "net": total, "rate": rate, "margin": margin})
             return {"hand": shown, "guests": [g.name for g in self.guests.values()], "error": self.error,
                     "leaders": sorted(rows, key=lambda r: (r["hands"] < 1000, -r["rate"]))}
 
@@ -281,6 +326,8 @@ class Table:
             self.shown = {"id": self.count, **done}
             self.score(chairs, net, guests)
         self.log(done, net)
+        if self.KEEP:
+            remember("bots", self.count, chairs, done, True)
 
     def score(self, chairs, net, guests):
         for (name, style, who), x in zip(chairs, net):
@@ -293,15 +340,10 @@ class Table:
 
     def log(self, done, net):
         """Keep finished hands, for study and training."""
-        HOME.mkdir(mode=0o700, exist_ok=True)
-        path = HOME / "hands.jsonl"
-        if path.exists() and path.stat().st_size > LOG:
-            path.replace(HOME / "hands-older.jsonl")
         row = {"id": self.count, "time": int(time.time()), "button": done["button"], "board": done["frames"][-1]["board"],
                "seats": [[s["name"], s["style"], s["pos"], s["cards"]] for s in done["seats"]], "net": net,
                "moves": [[f["street"], f["actor"], f["verb"], f["amount"]] for f in done["frames"] if "actor" in f]}
-        with open(path, "a") as f:
-            f.write(json.dumps(row, separators=(",", ":")) + "\n")
+        _append(HOME / "hands.jsonl", row, LOG)
 
     def save(self):
         with self.cond:
@@ -373,7 +415,7 @@ class Room(Table):
         self.chairs, self.points, self.state, self.version = [(*h, None) for h in HOUSE], [START] * len(HOUSE), None, 1
 
     def log(self, *_):
-        pass  # people's cards are not kept
+        pass  # nobody's folded cards go into a shared file
 
     def changed(self):
         self.version += 1
@@ -523,6 +565,8 @@ class Room(Table):
             self.count += 1
             self.score([chairs[i] for i in playing], [net[i] for i in playing], guests)
             self.points = [x or START for x in self.points]  # anyone who ran out gets another 2,000
+        remember("mixed", self.count, chairs, done, False)
+        with self.cond:
             if self.cond.wait_for(lambda: self.stopping, self.rest):
                 raise Stopped
 
@@ -635,6 +679,15 @@ class Lobby:
             raise Problem("This key is for a person. Use the page to play.")
         table = self.table(who)
         return {**table.turn(who, wait), "testing": isinstance(table, Trial)}
+
+    def history(self, who, skip):
+        """This key's own hands and results. Nobody else's can be asked for."""
+        if type(skip) is not int or skip < 0:
+            raise ValueError("bad place")
+        name, (hands, more) = self.name(who), recall(who, skip)
+        totals = {k: next(({x: r[x] for x in ("hands", "net", "rate", "margin")} for r in t.live(-1)["leaders"] if r["name"] == name), None)
+                  for k, t in self.tables.items()}
+        return {"name": name, "kind": self.keys[who], "totals": totals, "hands": hands, "more": more}
 
     def leave(self, who):
         with self.lock:

@@ -45,8 +45,7 @@ class Handler(web.Handler):
         if not self.ours():
             self.reply({"error": "Refused."}, 403)
         elif url.path == "/":
-            page = web.PAGE.read_text()
-            self.reply(page.replace("const NET = false;", "const NET = true;").encode(), kind="text/html")
+            self.reply(web.page().replace(b"const NET = false;", b"const NET = true;"), kind="text/html")
         elif url.path == "/bot.py":
             self.reply(EXAMPLE.read_bytes(), kind="text/x-python")
         elif url.path == "/api/live":
@@ -85,6 +84,8 @@ class Handler(web.Handler):
                 return lobby.tables["mixed"].back(who)
             if self.path == "/api/act":
                 return lobby.table(who).act(who, body["id"], body["act"], body.get("to"))
+            if self.path == "/api/history":
+                return lobby.history(who, body.get("skip", 0))
             if self.path == "/api/leave":
                 return lobby.leave(who)
             raise tables.Problem("Not found.")
