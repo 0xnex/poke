@@ -207,7 +207,7 @@ class Net(Site):
             for t in wait:
                 t.join()
         self.assertEqual((codes.count(200), codes.count(429)), (2, 6))
-        self.assertTrue(all(v[2] == 0 for v in self.server.gate.seen.values()))
+        self.until(lambda: all(v[2] == 0 for v in self.server.gate.seen.values()))
 
     def test_the_server_never_runs_out_of_room(self):
         with mock.patch.object(net.Server, "ROOM", 10):

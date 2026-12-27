@@ -533,8 +533,6 @@ class Room(Table):
                 return
             chairs, guests = list(self.chairs), {c[2]: self.guests[c[2]] for c in self.chairs if c[2]}
             playing = [i for i in range(len(chairs)) if i not in away]
-            for g in guests.values():
-                g.cards = []
         starts, dealt = [x if i in playing else 0 for i, x in enumerate(self.points)], []
 
         def sit(chair, order, events):
@@ -547,6 +545,8 @@ class Room(Table):
                 with self.cond:
                     if not dealt:
                         dealt.append(True)
+                        for g in self.guests.values():  # with the new hand on the table, never before it
+                            g.cards = []
                         for c, hole in zip(order, v.deal.holes):
                             if chairs[c][2]:
                                 guests[chairs[c][2]].cards = show(hole).split()
