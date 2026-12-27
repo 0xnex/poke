@@ -65,12 +65,19 @@ Enter every hand from a session, not only big pots, or the numbers will be skewe
 ## Practice against bots
 On the page, **Play** deals six-player hands against five bots that fold, call and raise as often as the
 real players described below. After each hand every decision is graded: the tool deals out hidden cards
-that fit what the bots did, tries each option, and lets a simple coach finish the hand. **My style** shows
+that fit what the bots did, tries each option, and lets a coach finish the hand. **My style** shows
 your habits, your repeated mistakes and what they cost. Practice hands stay in `practice/`, apart from the
 real hands in `hands/`.
 
 Tick **Show suggestions** to see the model's choice on each turn at this practice table. Those hands are left
 out of **My style**. There is no suggestion mode for games against people, on purpose.
+
+The coach follows a fixed chart before the flop. After it, small decision trees in `poke/coach.json` choose.
+They learned from 370,000 simulated decisions, trying every option on the same deal. On new deals they won 19-27
+bb/100 more than the earlier rules at the mixed, loose and tight tables, and 25-54 more against four kinds of
+opponent not used in training. Against five wild bots they were no better. Following the suggestions
+it produces earned 135 (+/-63) more than following the old ones, over 6,000 mixed-table deals. All of this is against bots, not
+people. `python3 tools/train.py` tries another round and keeps it only if it wins on unseen deals.
 
 The bots never adapt, and their bluffing is partly assumed, so the grades say what works against them.
 

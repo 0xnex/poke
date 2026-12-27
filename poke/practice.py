@@ -17,13 +17,13 @@ from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import arena
+from . import arena, brain
 from .cards import DECK, fmt, rank, show
 from .hand import parse
 from .profile import STATS, observe
 
 HOME = Path(__file__).resolve().parent.parent / "practice"
-VERSION = 1       # raise it when grades or bots change, so old ones are redone
+VERSION = 2       # raise it when grades or bots change, so old ones are redone
 CHIPS = 2         # chips per big blind, so half a big blind is a whole chip
 N = 6
 SEATS = ("UTG", "HJ", "CO", "BTN", "SB", "BB")
@@ -31,6 +31,11 @@ LINEUPS = {"mixed": ("loose", "tight", "loose", "wild", "loose"), "loose": ("loo
 SAMPLES = 240     # hidden-card deals behind each grade
 # The arena's starting strategy with the two changes that also won on new hands.
 COACH = {**arena.START, "bet_flop": .66, "margin": .29}
+
+
+def coach():
+    """Those rules before the flop, and what tools/train.py learned after it."""
+    return whole(brain.player(brain.learned(), arena.strategy(COACH)))
 
 
 def whole(bot):
@@ -44,16 +49,17 @@ def whole(bot):
 # ---------------------------------------------------------------- setting up the bots
 
 def _key():
-    return f"{VERSION}-{zlib.crc32((Path(__file__).with_name('learned.json')).read_bytes())}"
+    files = Path(__file__).with_name("learned.json"), brain.PATH
+    return f"{VERSION}-" + "-".join(str(zlib.crc32(p.read_bytes())) for p in files if p.exists())
 
 
 def _coach_habits(cuts, deals=6000):
     """How often the coach does each thing in `profile.STATS` at the mixed table."""
-    coach, stats = whole(arena.strategy(COACH)), {k: [0, 0] for k in STATS}
+    hero_bot, stats = coach(), {k: [0, 0] for k in STATS}
     foes = {s: whole(arena.opponent(arena.TABLES[s], cuts[s])) for s in cuts}
     for seed in range(deals):
         hero, events = seed % N, []
-        bots = [coach if i == hero else foes[LINEUPS["mixed"][(i - hero) % N - 1]] for i in range(N)]
+        bots = [hero_bot if i == hero else foes[LINEUPS["mixed"][(i - hero) % N - 1]] for i in range(N)]
         arena.play(arena.Deal(3 * 10 ** 9 + seed, N), bots, events)
         for seat, stat, did in observe(SimpleNamespace(events=events)):
             if seat == hero:
@@ -417,7 +423,7 @@ def price(hero, cards, board, views, moves, k, did, policy, rng, samples=SAMPLES
 def policies(table, hero):
     """Who sits where, with the coach in your seat."""
     out = [None if i == hero else foes()[LINEUPS[table][(i - hero) % N - 1]] for i in range(N)]
-    out[hero] = whole(arena.strategy(COACH))
+    out[hero] = coach()
     return out
 
 

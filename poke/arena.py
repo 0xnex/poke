@@ -131,10 +131,12 @@ def play(deal, bots, events=None):
     """Play one hand; returns each seat's result. Seats are in preflop order, big blind last."""
     n = len(bots)
     put, live = [0.0] * n, set(range(n))
-    aggressor = None
+    aggressor, past = None, ()  # past: how many bets and raises each earlier street had
     preflop = list(range(n))
     later = [1, 0] if n == 2 else [n - 2, n - 1, *range(n - 2)]
     for street in range(4):
+        if street:
+            past += (level,)
         inn, level, raised_by, limpers, step = [0.0] * n, 0, None, 0, 1.0
         current, acted = 0.0, set()
         if street == 0:
@@ -153,7 +155,8 @@ def play(deal, bots, events=None):
             see = SimpleNamespace(
                 deal=deal, seat=i, n=n, street=street, pot=sum(put), owed=min(owed, left), left=left,
                 current=current, step=step, others=bool(others), level=level, limpers=limpers, against=len(live) - 1, inn=inn[i],
-                lead=aggressor == i, opener=raised_by == i, entered=i in acted, luck=deal.luck[i][street])
+                lead=aggressor == i, opener=raised_by == i, entered=i in acted, luck=deal.luck[i][street],
+                past=past, behind=len(todo))
             to = bots[i](see)  # None folds, 0 checks or calls, a number raises to that total
             if to is None and owed <= 0:
                 to = 0
