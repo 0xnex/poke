@@ -23,7 +23,7 @@ from .hand import parse
 from .profile import STATS, observe
 
 HOME = Path(__file__).resolve().parent.parent / "practice"
-VERSION = 2       # raise it when grades or bots change, so old ones are redone
+VERSION = 3       # raise it when grades or bots change, so old ones are redone
 CHIPS = 2         # chips per big blind, so half a big blind is a whole chip
 N = 6
 SEATS = ("UTG", "HJ", "CO", "BTN", "SB", "BB")

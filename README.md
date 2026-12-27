@@ -73,11 +73,16 @@ Tick **Show suggestions** to see the model's choice on each turn at this practic
 out of **My style**. There is no suggestion mode for games against people, on purpose.
 
 The coach follows a fixed chart before the flop. After it, small decision trees in `poke/coach.json` choose.
-They learned from 370,000 simulated decisions, trying every option on the same deal. On new deals they won 19-27
-bb/100 more than the earlier rules at the mixed, loose and tight tables, and 25-54 more against four kinds of
-opponent not used in training. Against five wild bots they were no better. Following the suggestions
-it produces earned 135 (+/-63) more than following the old ones, over 6,000 mixed-table deals. All of this is against bots, not
-people. `python3 tools/train.py` tries another round and keeps it only if it wins on unseen deals.
+They learned from about a million simulated decisions, trying every option on the same deal. The first round used only
+the practice bots. On new deals it won 19-27 bb/100 more than the earlier rules at the mixed, loose and tight tables,
+and 25-54 more against four kinds of opponent not used in training.
+
+Two more rounds played half their hands against Talibus (below). On 40,000 new deals per table, they added 43 (+/-9)
+bb/100 against five Talibus, 25 (+/-7) at a table of both kinds and 15 (+/-9) against five wild bots, with no
+measurable change at the other tables. All of this is against bots, not people.
+
+`python3 tools/train.py` tries another round and keeps it only if it wins on unseen deals. Add `--talibus FOLDER` to
+train against Talibus too; then a round must win against it and not lose noticeably to the practice bots.
 
 ### Watch the bots
 
@@ -92,12 +97,14 @@ neural network for the same game. Its weights are read as data; none of its code
 
 | Table | Ours, bb/100 | Talibus, bb/100 |
 |---|---|---|
-| One of us against five Talibus | +23 (+/-16) | |
-| One Talibus against five of us | | -2 (+/-17) |
-| Either one against the practice bots | +60 (+/-15) | -125 (+/-26) |
+| One of us against five Talibus | +65 (+/-17) | |
+| One Talibus against five of us | | -89 (+/-18) |
+| Either one against the practice bots | +61 (+/-15) | -125 (+/-26) |
 
 Talibus plays without its optional search here, which makes it weaker. Its inputs were rebuilt from its source and
-not compared with its own program. Our coach was trained on the practice bots, so the last row favours it.
+not compared with its own program. Our coach was trained against both Talibus and the practice
+bots, while Talibus never trained against either of ours, so every row favours our coach. Before training against Talibus, the first two rows
+were +23 (+/-16) and -2 (+/-17).
 
 The bots never adapt, and their bluffing is partly assumed, so the grades say what works against them.
 

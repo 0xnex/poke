@@ -14,6 +14,7 @@ import sys
 import time
 from array import array
 from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -188,11 +189,14 @@ def softmax(x, mask):
     return [a / sum(e) for a in e]
 
 
+net = lru_cache(1)(lambda folder: Net(Path(folder) / MODEL))
+
+
 def talibus(folder):
     """A strategy for arena.play. It reads the hand so far from `act.events`."""
-    net = Net(Path(folder) / MODEL)
+    brain, known = net(folder), {}
 
-    def act(v):
+    def choose(v):
         table, p = Table(), (v.seat + 2) % N
         for e in act.events:
             table.next_street(arena.STREETS.index(e.street))
@@ -201,12 +205,22 @@ def talibus(folder):
         options, mask = table.options(p), [0.0] * SLOTS
         for o in options:
             mask[o[0]] = 1.0
-        out = net.run(table.inputs(p, v.deal.holes[v.seat], v.deal.board[:v.street and v.street + 2]), mask)
+        out = brain.run(table.inputs(p, v.deal.holes[v.seat], v.deal.board[:v.street and v.street + 2]), mask)
         _, kind, _, total = arena._pick([(o, out[o[0]]) for o in options], v.luck[3])
-        act.used[kind] = act.used.get(kind, 0) + 1
-        return None if kind == "f" else 0 if kind in "xc" else total / BB
+        return kind, None if kind == "f" else 0 if kind in "xc" else total / BB
 
-    act.events, act.used = [], {}
+    def act(v):
+        if act.deal is not v.deal:  # the same deal is often replayed up to the same point
+            act.deal = v.deal
+            known.clear()
+        key = v.seat, v.street, tuple((e.seat, e.verb, e.to) for e in act.events)
+        if key not in known:
+            known[key] = choose(v)
+        kind, to = known[key]
+        act.used[kind] = act.used.get(kind, 0) + 1
+        return to
+
+    act.events, act.used, act.deal = [], {}, None
     return act
 
 

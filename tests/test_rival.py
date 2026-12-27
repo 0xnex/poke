@@ -1,6 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import rival  # noqa: E402
@@ -31,6 +32,31 @@ class Rival(unittest.TestCase):
         self.assertAlmostEqual(on[120], 90 / 12000)
         self.assertAlmostEqual(on[121], .03)
         self.assertEqual((on[150 + 6], on[150 + 8 + 2], on[150 + 14]), (1, 1, .8))
+
+    def test_replays_reuse_answers_only_for_the_same_spot(self):
+        asked = []
+
+        class Fake:
+            def run(self, x, mask):
+                asked.append(x)
+                return [m / sum(mask) for m in mask]
+
+        def results(bot, deals):
+            out = []
+            for deal in deals:
+                bot.events = []
+                out.append(arena.play(deal, [bot] * 6, bot.events))
+            return out
+
+        with mock.patch.object(rival, "net", lambda folder: Fake()):
+            deals = [arena.Deal(s, 6) for s in range(30)]
+            bot = rival.talibus("")
+            twice = results(bot, [d for d in deals for _ in range(2)])
+            first = len(asked)
+            fresh = [results(rival.talibus(""), [d])[0] for d in deals]
+        self.assertEqual(first, len(asked) - first)  # the second time round needed no new answers
+        self.assertEqual(twice[::2], fresh)
+        self.assertEqual(twice[1::2], fresh)
 
     def test_rounding_dust_is_not_a_raise(self):
         """91.9 against a shove of 91.89999999999999 is a call."""
