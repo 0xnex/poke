@@ -176,7 +176,8 @@ def main():
                    help="invite a bot, make a link for a person, turn on Google sign-in, remove someone, or list them (default: run the tables)")
     p.add_argument("name", nargs="?", help="the bot's name, or a note about the person, or the file from Google")
     p.add_argument("--port", type=int, default=8094)
-    p.add_argument("--shared-as", metavar="NAME:PORT", help="also answer to this HTTPS name, as for web")
+    p.add_argument("--shared-as", metavar="NAME", action="append", default=[],
+                   help="also answer to this HTTPS name, as for web; may be repeated, the main one first")
     a = ap.parse_args()
     if a.cmd == "net":
         from . import net

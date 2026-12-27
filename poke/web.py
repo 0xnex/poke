@@ -192,7 +192,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; "
-                         "script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
+                         "script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; "
+                         "base-uri 'none'; form-action 'none'")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(data)
 
@@ -202,8 +204,7 @@ class Handler(BaseHTTPRequestHandler):
         hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         origin = self.headers.get("Origin")
         origins = {f"http://{h}" for h in hosts}
-        shared = getattr(self.server, "shared_as", None)
-        if shared:
+        for shared in getattr(self.server, "shared_as", ()):
             hosts.add(shared)
             origins.add(f"https://{shared}")
         return self.headers.get("Host") in hosts and (origin is None or origin in origins)
@@ -272,7 +273,7 @@ def serve(port, open_browser=True, shared_as=None):
         print(f"Port {port} is in use. Try: python3 -m poke web --port {port + 1}")
         return 1
     server.daemon_threads = True
-    server.shared_as = shared_as
+    server.shared_as = [shared_as] if shared_as else []
     url = f"http://127.0.0.1:{server.server_address[1]}"
     print(f"poke is running at {url}\nPress Ctrl+C to stop.", flush=True)
     if open_browser:

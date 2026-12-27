@@ -93,7 +93,7 @@ class Web(unittest.TestCase):
     def test_shared_name(self):
         name = "box.example.ts.net"
         self.assertEqual(self.call("/api/hands", Host=name)[0], 403)
-        self.server.shared_as = name
+        self.server.shared_as = [name]
         self.assertEqual(self.call("/api/hands", Host=name)[0], 200)
         self.assertEqual(self.call("/api/save", {"text": EXAMPLE}, Host=name, Origin=f"https://{name}")[0], 200)
         self.assertEqual(self.call("/api/save", {"text": EXAMPLE}, Host=name, Origin="https://evil.example")[0], 403)

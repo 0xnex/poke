@@ -48,12 +48,13 @@ class Refused(Exception):
 
 def send(address, key, path, body):
     request = urllib.request.Request(f"{address.rstrip('/')}/api/{path}", json.dumps(body).encode(),
-                                     {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+                                     {"Content-Type": "application/json", "Authorization": f"Bearer {key}",
+                                      "User-Agent": "poke-bot/1.0"})  # some networks refuse Python's usual name
     try:
         with urllib.request.urlopen(request, timeout=40) as reply:
             return json.load(reply)
     except urllib.error.HTTPError as e:
-        reason = json.loads(e.read() or b"{}").get("error", "") if e.code in (400, 401) else ""
+        reason = json.loads(e.read() or b"{}").get("error", "") if e.code in (400, 401, 429) else ""
         if e.code == 401:
             sys.exit(reason)
         raise Refused(reason or f"The table answered with error {e.code}.")

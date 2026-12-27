@@ -1,8 +1,10 @@
 """The web server of the bot network:  python3 -m poke net   See docs/network.md"""
 import html
+import ipaddress
 import json
 import secrets
 import signal
+import sys
 import threading
 import time
 from http.cookies import CookieError, SimpleCookie
@@ -70,7 +72,7 @@ class SignIns:
         url, kept = google.begin(self.client(), self.back)
         trip, now = secrets.token_urlsafe(24), time.time()
         with self.lock:
-            self.open = {k: v for k, v in list(self.open.items())[-200:] if v["ends"] > now}
+            self.open = {k: v for k, v in list(self.open.items())[-5000:] if v["ends"] > now}
             self.open[trip] = {**kept, "guest": guest, "ends": now + 600}
         return url, trip
 
@@ -90,9 +92,65 @@ class SignIns:
 
 # ---------------------------------------------------------------- the web server
 
+class Gate:
+    """Limits how much one visitor or one player can ask for, so nobody can slow the site down for the rest."""
+    # requests per second, requests saved up at most, requests at the same time
+    VISITOR, GUEST = (10, 60, 20), (100, 200, 6)
+
+    def __init__(self, visitor=VISITOR, guest=GUEST):
+        self.lock, self.limits, self.seen = threading.Lock(), {"visitor": visitor, "guest": guest}, {}
+
+    def enter(self, kind, who):
+        """Whether this request may go on. If so, `leave` must follow."""
+        rate, most, together = self.limits[kind]
+        now = time.monotonic()
+        with self.lock:
+            if len(self.seen) > 5000:  # forget those who have been quiet
+                self.seen = {k: v for k, v in self.seen.items() if v[2] or now - v[1] < 60}
+            left, then, busy = self.seen.get((kind, who), (most, now, 0))
+            left = min(most, left + (now - then) * rate)
+            fine = left >= 1 and busy < together
+            self.seen[kind, who] = (left - fine, now, busy + fine)
+            return fine
+
+    def leave(self, kind, who):
+        with self.lock:
+            left, then, busy = self.seen[kind, who]
+            self.seen[kind, who] = left, then, busy - 1
+
+
+class Server(ThreadingHTTPServer):
+    """At most ROOM requests at once; more are hung up on instead of using up the computer."""
+    daemon_threads, request_queue_size, ROOM = True, 128, 250
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.room = threading.BoundedSemaphore(self.ROOM)
+
+    def handle_error(self, request, address):
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):  # a visitor hanging up is normal
+            super().handle_error(request, address)
+
+    def process_request(self, request, address):
+        if not self.room.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.room.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.room.release()
+
+
 class Handler(web.Handler):
     """Only the network's tables: none of the pages or hands of `poke web` can be reached from here."""
-    timeout = 30
+    timeout = 15
     headers_out = ()
 
     def end_headers(self):
@@ -118,6 +176,34 @@ class Handler(web.Handler):
                 return None
             raise
 
+    def visitor(self):
+        """The visitor's network address, as told by the proxy in front (Cloudflare or Tailscale)."""
+        said = self.headers.get("CF-Connecting-IP") or (self.headers.get("X-Forwarded-For") or "").rpartition(",")[2]
+        try:
+            ip = ipaddress.ip_address(said.strip() or self.client_address[0])
+        except ValueError:
+            return "unknown"
+        return str(ip if ip.version == 4 else ipaddress.ip_network((ip, 64), strict=False))  # one home has many IPv6 addresses
+
+    def limited(self, work):
+        """Do the work unless this player or visitor is asking for too much."""
+        guest = self.guest(optional=True) if self.command == "POST" else None
+        who, gate = ("guest", guest) if guest else ("visitor", self.visitor()), self.server.gate
+        if not gate.enter(*who):
+            self.close_connection, self.headers_out = True, [("Retry-After", "5")]
+            self.reply({"error": "Too many requests. Wait a few seconds."}, 429)
+            return
+        try:
+            work()
+        finally:
+            gate.leave(*who)
+
+    def do_GET(self):
+        self.limited(self.get)
+
+    def do_POST(self):
+        self.limited(self.post)
+
     def signed_in(self):
         try:
             return bool(self.server.lobby.who("", self.cookie(self.server.google.session)))
@@ -140,7 +226,7 @@ class Handler(web.Handler):
         self.headers_out = [*cookies, ("Set-Cookie", trips.cookie(trips.session, session, tables.STAYS)), ("Location", "/#play")]
         self.reply(b"", 303, "text/plain")
 
-    def do_GET(self):
+    def get(self):
         url = urlparse(self.path)
         if not self.ours():
             self.reply({"error": "Refused."}, 403)
@@ -160,7 +246,7 @@ class Handler(web.Handler):
         else:
             self.reply({"error": "Not found."}, 404)
 
-    def do_POST(self):
+    def post(self):
         size = self.headers.get("Content-Length") or ""
         if self.headers.get_content_type() != "application/json" or not size.isdecimal() or not 0 < int(size) <= 2000:
             self.close_connection = True
@@ -212,16 +298,17 @@ class Handler(web.Handler):
             pass  # the bot hung up while waiting
 
 
-def serve(port, shared_as=None):
+def serve(port, shared_as=()):
+    """`shared_as` lists the HTTPS names of proxies in front; the first is used in links and for Google."""
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        server = Server(("127.0.0.1", port), Handler)
     except OSError:
         print(f"Port {port} is in use. Try: python3 -m poke net --port {port + 1}")
         return 1
     print("Getting the bots ready...", flush=True)
     practice.foes()
-    server.daemon_threads, server.shared_as, server.lobby = True, shared_as, tables.Lobby()
-    address = f"https://{shared_as}" if shared_as else f"http://127.0.0.1:{port}"
+    server.shared_as, server.gate, server.lobby = shared_as, Gate(), tables.Lobby()
+    address = f"https://{shared_as[0]}" if shared_as else f"http://127.0.0.1:{port}"
     tables.write(tables.HOME / "address.json", {"address": address})
     server.google = SignIns(address)
     server.lobby.start()

@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 import random
+import socket
 import tempfile
 import threading
 import time
@@ -33,8 +34,8 @@ class Site(unittest.TestCase):
 
     def open(self, seconds=5, passed=True, **room):
         """Start a server. With `passed`, bots skip their test."""
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), net.Handler)
-        self.server.daemon_threads = True
+        self.server = net.Server(("127.0.0.1", 0), net.Handler)
+        self.server.gate = net.Gate(*[(10 ** 6, 10 ** 6, 100)] * 2)
         self.lobby = self.server.lobby = tables.Lobby(seconds, **{"delay": 0, "rest": 0, **room})
         self.table, self.room = self.lobby.tables["bots"], self.lobby.tables["mixed"]
         self.table.pause = 0
@@ -178,6 +179,47 @@ class Net(Site):
         self.assertIn("const NET = true;", self.call("/")[1])
         self.assertIn("def decide", self.call("/bot.py")[1])
         self.assertIn("const NET = false;", web.PAGE.read_text())
+
+    def test_two_addresses(self):
+        self.open()
+        self.server.shared_as = ["a.example", "b.example:8443"]
+        for host, want in (("a.example", 200), ("b.example:8443", 200), ("b.example", 403)):
+            self.assertEqual(self.call("/api/mixed", Host=host, Origin=f"https://{host}")[0], want)
+        self.assertEqual(self.call("/api/mixed", Host="a.example", Origin="http://a.example")[0], 403)
+
+    def test_floods_are_limited_one_by_one(self):
+        self.open()
+        self.server.gate = net.Gate((5, 20, 3), (50, 60, 2))
+        flood = lambda ip, n=40: [self.call("/api/mixed", **{"CF-Connecting-IP": ip})[0] for _ in range(n)].count(429)
+        self.assertGreater(flood("203.0.113.5"), 10)
+        self.assertEqual(flood("203.0.113.6", 5), 0)  # others aren't affected
+        flood("2001:db8:1:2::1")
+        self.assertGreater(flood("2001:db8:1:2:ffff::9", 5), 0)  # the same home
+        key = self.person("Kim")
+        self.assertEqual(self.call("/api/me", {}, key, **{"CF-Connecting-IP": "203.0.113.5"})[0], 200)  # nor are players
+        self.assertEqual([self.call("/api/me", {}, "poke_guess", **{"CF-Connecting-IP": "203.0.113.7"})[0] for _ in range(40)].count(429) > 10, True)
+        self.call("/api/join", {}, key)
+        codes = []
+        wait = [threading.Thread(target=lambda: codes.append(self.call("/api/game", {"since": -1 if i else 0, "wait": 1}, key)[0])) for i in range(8)]
+        with mock.patch.object(tables.Room, "game", lambda *a: time.sleep(.5) or {}):
+            for t in wait:
+                t.start()
+            for t in wait:
+                t.join()
+        self.assertEqual((codes.count(200), codes.count(429)), (2, 6))
+        self.assertTrue(all(v[2] == 0 for v in self.server.gate.seen.values()))
+
+    def test_the_server_never_runs_out_of_room(self):
+        with mock.patch.object(net.Server, "ROOM", 10):
+            self.open()
+            place = self.server.server_address
+            idle = [socket.create_connection(place) for _ in range(30)]  # connect and say nothing
+            time.sleep(.3)
+            self.assertLess(threading.active_count(), 30)
+            for c in idle:
+                c.close()
+            time.sleep(.3)
+            self.assertEqual(self.call("/api/mixed")[0], 200)
 
     def test_names(self):
         tables.invite("Rex 9")

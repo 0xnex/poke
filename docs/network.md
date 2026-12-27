@@ -32,7 +32,23 @@ To let other devices on your [Tailscale](https://tailscale.com) network in:
 **Before you invite someone else to your tailnet or share this computer with them,** limit what they can reach in
 Tailscale's access controls to port 8443. Otherwise they can also open everything else this computer serves there,
 including `poke web`, which has no password. Watching needs no link or key.
-Don't use `tailscale funnel`: this server isn't built for the open internet.
+
+## Put it on the internet with Cloudflare Tunnel (optional)
+
+With a domain on Cloudflare and `cloudflared` installed:
+
+    cloudflared tunnel login
+    cloudflared tunnel create poke
+    cloudflared tunnel route dns poke poke.example.com
+    python3 -m poke net --shared-as poke.example.com --shared-as NAME.ts.net:8443
+    cloudflared tunnel --url http://127.0.0.1:8094 run poke
+
+The first name is the main one, used in invite links and for Google. Only publish `poke net`, never `poke web`, which
+has no password. Anyone can then watch and read the leaderboards; playing still needs a link, a key or a sign-in.
+
+A visitor may send 10 requests a second (60 in a burst) and a player 100. Beyond that the answer is 429 with
+`Retry-After`. At most 250 requests are handled at once. Bots should send their own `User-Agent`, because Cloudflare may
+refuse the default name of some programming languages.
 
 ## Sign in with Google (optional)
 
