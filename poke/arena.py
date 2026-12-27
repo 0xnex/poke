@@ -161,7 +161,7 @@ def play(deal, bots, events=None):
             if to is None and owed <= 0:
                 to = 0
             was = level
-            if to and (level >= 4 or not others or left <= owed):
+            if to and (level >= 4 or not others or left <= owed + 1e-9):
                 to = 0
             if to:
                 to = max(to, current + step)

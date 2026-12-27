@@ -79,6 +79,20 @@ opponent not used in training. Against five wild bots they were no better. Follo
 it produces earned 135 (+/-63) more than following the old ones, over 6,000 mixed-table deals. All of this is against bots, not
 people. `python3 tools/train.py` tries another round and keeps it only if it wins on unseen deals.
 
+### Against another model
+
+`tools/rival.py` plays the coach against [Talibus](https://github.com/Taliwanmli/Talibus-Deep-CFR-Poker-AI), a
+neural network for the same game. Its weights are read as data; none of its code is run. Over 30,000 deals each:
+
+| Table | Ours, bb/100 | Talibus, bb/100 |
+|---|---|---|
+| One of us against five Talibus | +23 (+/-16) | |
+| One Talibus against five of us | | -2 (+/-17) |
+| Either one against the practice bots | +60 (+/-15) | -125 (+/-26) |
+
+Talibus plays without its optional search here, which makes it weaker. Its inputs were rebuilt from its source and
+not compared with its own program. Our coach was trained on the practice bots, so the last row favours it.
+
 The bots never adapt, and their bluffing is partly assumed, so the grades say what works against them.
 
 ## Open the page from your other devices
