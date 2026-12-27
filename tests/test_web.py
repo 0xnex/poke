@@ -50,6 +50,15 @@ class Web(unittest.TestCase):
         self.assertIn("finished hands only", reply["error"])
         self.assertEqual((self.dir / f"{name}.txt").read_text(), EXAMPLE)
 
+    def test_watch(self):
+        from poke import practice
+        from tests.test_practice import FOES
+        with mock.patch.object(practice, "foes", lambda: FOES), mock.patch.object(web.ROOM, "open", lambda: True):
+            code, h = self.call("/api/watch", {"points": [2000] * 6, "button": 0, "hands": 3})
+            self.assertEqual((code, h["played"], sum(h["points"])), (200, 3, 12000))
+            for bad in ({"points": [1] * 6, "button": 0, "hands": 1}, {"points": [2000] * 6, "button": 0, "hands": 10 ** 9}, {}):
+                self.assertEqual(self.call("/api/watch", bad)[0], 400)
+
     def test_everyone_folds_to_the_big_blind(self):
         text = "blinds: 1/2\nseats: BTN=100, SB=100, BB=100\nhero: BB Ts8d\npreflop: BTN fold, SB fold\nresult: 1\n"
         name = self.call("/api/save", {"text": text})[1]["name"]

@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import arena, practice
+from . import arena, practice, watch
 from .cards import show
 from .hand import HandError, parse
 from .profile import POOL, PRIOR_WEIGHT, STATS, build, estimate, priors_for
@@ -246,6 +246,10 @@ class Handler(BaseHTTPRequestHandler):
                 return ROOM.hint(body["game"], body["step"])
             if self.path == "/api/act":
                 return ROOM.act(body["game"], body["step"], body["act"])
+            if self.path == "/api/watch":
+                if not ROOM.open():
+                    return {"ready": False, "error": ROOM.error}
+                return watch.ahead(body["points"], body["button"], body["hands"])
             if self.path == "/api/solve":
                 start_solve(body["name"])
             elif self.path == "/api/arena":

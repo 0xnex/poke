@@ -79,6 +79,12 @@ opponent not used in training. Against five wild bots they were no better. Follo
 it produces earned 135 (+/-63) more than following the old ones, over 6,000 mixed-table deals. All of this is against bots, not
 people. `python3 tools/train.py` tries another round and keeps it only if it wins on unseen deals.
 
+### Watch the bots
+
+The **Watch** page shows six bots playing each other with every card face up. Each starts with 2,000 points, the
+blinds are 4 and 8, and the game ends when one bot has all the points. That usually takes a few thousand hands, so
+there are buttons to skip ahead. One bot is our coach; it was trained with 100 big blinds, not the 250 used here.
+
 ### Against another model
 
 `tools/rival.py` plays the coach against [Talibus](https://github.com/Taliwanmli/Talibus-Deep-CFR-Poker-AI), a

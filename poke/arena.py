@@ -127,9 +127,10 @@ def settle(put, live, scores):
             net[i] += layer * len(inside) / len(winners)
 
 
-def play(deal, bots, events=None):
+def play(deal, bots, events=None, stacks=None):
     """Play one hand; returns each seat's result. Seats are in preflop order, big blind last."""
     n = len(bots)
+    stacks = stacks or [STACK] * n
     put, live = [0.0] * n, set(range(n))
     aggressor, past = None, ()  # past: how many bets and raises each earlier street had
     preflop = list(range(n))
@@ -140,16 +141,16 @@ def play(deal, bots, events=None):
         inn, level, raised_by, limpers, step = [0.0] * n, 0, None, 0, 1.0
         current, acted = 0.0, set()
         if street == 0:
-            inn[n - 2], inn[n - 1], current = 0.5, 1.0, 1.0
-            put[n - 2], put[n - 1] = 0.5, 1.0
+            inn[n - 2], inn[n - 1], current = min(0.5, stacks[n - 2]), min(1.0, stacks[n - 1]), 1.0
+            put[n - 2], put[n - 1] = inn[n - 2:]
         order = preflop if street == 0 else later
-        todo = [i for i in order if i in live and put[i] < STACK]
+        todo = [i for i in order if i in live and put[i] < stacks[i]]
         if street and len(todo) < 2:
             continue
         while todo and len(live) > 1:
             i = todo.pop(0)
-            owed, left = current - inn[i], STACK - put[i]
-            others = [o for o in live if o != i and put[o] < STACK]
+            owed, left = current - inn[i], stacks[i] - put[i]
+            others = [o for o in live if o != i and put[o] < stacks[o]]
             if not others and owed <= 0:
                 continue
             see = SimpleNamespace(
@@ -183,13 +184,13 @@ def play(deal, bots, events=None):
                     raised_by = i
                 level += 1
                 at = order.index(i)
-                todo = [o for o in order[at + 1:] + order[:at] if o in live and put[o] < STACK]
+                todo = [o for o in order[at + 1:] + order[:at] if o in live and put[o] < stacks[o]]
             put[i] += add
             inn[i] += add
             acted.add(i)
             if events is not None:
                 events.append(Event(STREETS[street], i, verb, add, inn[i], max(0.0, owed), was,
-                                    put[i] >= STACK - 1e-9))
+                                    put[i] >= stacks[i] - 1e-9))
         if len(live) == 1:
             break
     scores = {i: 0 for i in live}

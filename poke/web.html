@@ -59,6 +59,10 @@ pre,textarea{font:.9rem/1.5 ui-monospace,Menlo,monospace}pre{overflow-x:auto;mar
 .spot.me .card{font-size:1.25rem}
 @media(max-width:40rem){.felt{grid-template-areas:"b c d" "mid mid mid" "a me e";gap:.35rem}.spot{padding:.35rem .4rem;font-size:.82rem;min-height:7rem}.spot.me .card{font-size:1rem}}
 .good{color:var(--accent)}
+.bet{display:inline-block;padding:0 .5em;border-radius:1em;background:var(--accent);color:var(--on);font-weight:650}
+.table .spot{min-height:9.2rem;border-width:2px}.table .spot .card{font-size:1.1rem}
+.table .mid{align-self:center}.table .big{margin:.3rem auto}
+@media(max-width:40rem){.table .spot{min-height:9.6rem}.table .spot .card{font-size:.92rem;min-width:1.9em;margin-right:.1em}}
 .big{font-size:2rem;font-weight:650;line-height:1.2}
 summary{cursor:pointer}
 </style>
@@ -102,7 +106,7 @@ async function api(path, body) {
 }
 
 // ------------------------------------------------------------ pages
-const PAGES = { play: ['Play', showPlay], style: ['My style', showStyle], hands: ['Hands', showHands], new: ['New hand', showNew], opponents: ['Opponents', showOpponents], arena: ['Arena', showArena] };
+const PAGES = { play: ['Play', showPlay], watch: ['Watch', showWatch], style: ['My style', showStyle], hands: ['Hands', showHands], new: ['New hand', showNew], opponents: ['Opponents', showOpponents], arena: ['Arena', showArena] };
 let visit = 0;
 async function route() {
   const [page, arg] = location.hash.slice(1).split('/'), now = ++visit;
@@ -482,6 +486,100 @@ async function showStyle() {
     el('p', { cls: 'soft' }, 'The coach is a simple, careful strategy, not a perfect one. The grades above are the better guide.'),
     r.worst.length ? [el('h2', {}, 'Your most expensive decisions'), r.worst.map(d => el('div', { cls: 'panel', style: 'margin-bottom:.6rem' }, el('p', {}, `${d.pos} with `, d.cards.map(card), d.board.length ? [' on ', d.board.map(card)] : null), graded(d)))] : null,
     el('p', { cls: 'soft gap' }, 'Grades say what works against these bots, which copy real players’ habits but never adapt. They don’t forecast your win rate at Replay Poker.')];
+}
+
+// ------------------------------------------------------------ watch the bots
+const LOOKS = { model: 'Trained model', loose: 'Loose', tight: 'Tight', wild: 'Wild' };
+const PACE = { slow: ['Slow', 2600], normal: ['Normal', 1300], fast: ['Fast', 450] };
+const newGame = () => ({ points: Array(6).fill(2000), button: 0, count: 0, hand: null, at: 0, before: null });
+let G = newGame(), going = true, pace = 'normal', timer = 0;
+try { const k = JSON.parse(localStorage.pokeWatch); if (k.points.length === 6 && k.points.reduce((a, b) => a + b) === 12000) Object.assign(G, k); } catch { /* start fresh */ }
+
+async function showWatch() {
+  const here = () => location.hash === '#watch', box = el('div', {}), err = el('p', { cls: 'bad', role: 'alert' });
+  let busy = false, skipping = false;
+  // The controls stay in place while the table is redrawn, so a click or an open menu is never lost.
+  const play = btn('Pause', () => { going = !going; skipping = false; draw(); }, { cls: 'go' }), one = btn('Next step', () => { going = false; step(); });
+  const some = btn('Skip 100 hands', () => skip(false)), all = btn('Skip to the winner', () => skip(true));
+  const speed = el('select', { 'aria-label': 'Speed', onchange: e => { pace = e.target.value; plan(); } }, Object.entries(PACE).map(([k, [w]]) => el('option', { value: k, selected: k === pace }, w)));
+  const restart = btn('New game', async () => { clearTimeout(timer); skipping = false; while (busy) await new Promise(r => setTimeout(r, 30)); G = newGame(); going = true; await next(); draw(); });
+  const champion = () => G.points.findIndex(x => x === 12000);
+  async function next(hands = 1) {
+    if (busy || champion() >= 0) return;
+    busy = true; err.textContent = '';
+    const game = G;
+    try {
+      let h;
+      while (here() && !(h = await api('watch', { points: G.points, button: G.button, hands })).ready) {
+        if (h.error) throw new Error(h.error);
+        box.replaceChildren(el('p', { cls: 'soft', role: 'status' }, 'Getting the bots ready…'));
+        await new Promise(r => setTimeout(r, 700));
+      }
+      if (game === G && h.ready) {
+        Object.assign(G, { points: h.points, button: h.next, count: G.count + h.played, hand: h, at: hands > 1 ? h.frames.length - 1 : 0 });
+        try { localStorage.pokeWatch = JSON.stringify({ points: G.points, button: G.button, count: G.count }); } catch { /* private window */ }
+      }
+    } catch (e) { going = skipping = false; err.textContent = e.message; }
+    busy = false;
+  }
+  function plan() {
+    clearTimeout(timer);
+    if (!going || !here() || !G.hand || skipping) return;
+    const over = G.at === G.hand.frames.length - 1;
+    if (over && champion() >= 0) return;
+    timer = setTimeout(() => { if (here()) step(); }, PACE[pace][1] * (over ? 2.5 : 1));
+  }
+  async function step() {
+    if (busy) return;
+    if (!G.hand || G.at === G.hand.frames.length - 1) await next(); else G.at++;
+    draw();
+  }
+  async function skip(all) {
+    clearTimeout(timer); going = false; skipping = true;
+    const game = G;
+    do { await next(all ? 250 : 100); draw(); } while (all && skipping && here() && game === G && champion() < 0);
+    skipping = false; draw();
+  }
+  const said = f => f.verb === 'fold' ? 'Folds' : f.verb === 'check' ? 'Checks' : `${f.verb === 'call' ? 'Calls' : f.verb === 'bet' ? 'Bets' : 'Raises to'} ${f.amount}${f.all_in ? ', all-in' : ''}`;
+  const holds = f => f.street === 'preflop' ? `Starting hand in the top ${Math.max(1, Math.round(100 * f.strength))}%` : `Beats a random hand ${pct(f.strength)} of the time`;
+  function draw() {
+    if (!here() || !G.hand) return;
+    const h = G.hand, f = h.frames[G.at], past = h.frames.slice(0, G.at + 1), champ = f.over ? champion() : -1, area = ['me', 'a', 'b', 'c', 'd', 'e'];
+    const last = {};
+    for (const p of past) if (p.actor != null && (p.street === f.street || p.verb === 'fold')) last[p.actor] = said(p);
+    const spots = h.seats.map((s, i) => {
+      const out = !s.playing || f.points[i] === 0 && f.over, folded = f.folded.includes(i);
+      return el('div', { cls: `spot ${out || folded ? 'out' : ''} ${f.actor === i || f.over && f.net[i] > 0 ? 'act' : ''}`, style: `grid-area:${area[i]}` },
+        el('p', {}, el('b', {}, s.name), s.pos ? ` ${s.pos}` : ''), el('p', { cls: 'soft' }, LOOKS[s.style]),
+        s.cards.length ? el('p', { style: 'white-space:nowrap' }, s.cards.map(card)) : null,
+        el('p', {}, out ? 'Out of the game' : `${f.points[i]} points`),
+        f.bets[i] ? el('p', {}, el('span', { cls: 'bet' }, `Bet ${f.bets[i]}`)) : null,
+        f.over ? (s.playing && f.net[i] ? el('p', { cls: f.net[i] > 0 ? 'good me' : 'soft' }, `${f.net[i] > 0 ? 'Won' : 'Lost'} ${Math.abs(f.net[i])}`) : null) : last[i] ? el('p', { cls: 'me' }, last[i]) : null,
+        f.over && !folded && h.made[i] ? el('p', { cls: 'soft' }, cap(h.made[i])) : null);
+    });
+    const done = f.over, name = i => h.seats[i].name, winners = done ? h.seats.map((s, i) => i).filter(i => f.net[i] > 0) : [];
+    const now = champ >= 0 ? `${name(champ)} wins the game with all 12,000 points` : done ? `${winners.map(name).join(' and ') || 'Nobody'} ${winners.length ? 'wins the hand' : 'gains: the pot is split'}`
+      : f.actor != null ? `${name(f.actor)}: ${said(f).toLowerCase()}` : f.text;
+    const mine = past.filter(p => p.options).at(-1);
+    play.textContent = going ? 'Pause' : 'Play'; all.textContent = skipping ? 'Skipping…' : 'Skip to the winner';
+    for (const b of [play, one, some, all, speed]) b.hidden = champ >= 0;
+    one.disabled = some.disabled = all.disabled = skipping;
+    const log = STREETS.map(st => [st, past.filter(p => p.street === st)]).filter(([, a]) => a.length);
+    box.replaceChildren(...clean([
+      el('p', { cls: 'soft' }, `Hand ${G.count}. ${f.points.filter((x, i) => h.seats[i].playing).length} bots playing.`),
+      el('div', { cls: 'felt table gap' }, spots, el('div', { cls: 'mid' }, el('p', { style: 'margin:.2rem auto' }, f.board.length ? f.board.map(card) : el('span', { cls: 'soft' }, 'No public cards yet')),
+        el('p', { cls: 'big' }, `Pot ${f.pot}`), el('p', { cls: 'soft', style: 'font-size:1rem;margin:.2rem auto' }, cap(f.street)))),
+      el('div', { cls: 'panel gap' }, el('h2', { style: 'margin-top:0' }, champ >= 0 ? 'Game over' : 'Decision'), el('p', { cls: 'me' }, now), f.strength != null ? el('p', { cls: 'soft' }, `${holds(f)}.`) : null,
+        mine ? el('div', { cls: 'gap' }, el('p', {}, `Our model’s options on the ${mine.street}`), mine.options.map(o => el('p', { cls: o.chosen ? 'me' : null }, `${o.name}: ${signed(o.worth, 0)}${o.chosen ? ' (chosen)' : ''}`)),
+          el('p', { cls: 'soft', style: 'font-size:.9rem' }, `Points it expects to gain compared with ${mine.options[0].name === 'Fold' ? 'folding' : 'checking'}. These are rough estimates.`)) : null),
+      el('ul', { cls: 'log' }, log.map(([st, a]) => el('li', {}, el('b', {}, cap(st)), ' ', (st === 'preflop' ? [] : a[0].board.slice(st === 'flop' ? 0 : st === 'turn' ? 3 : 4)).map(card), ' ',
+        a.filter(p => p.actor != null).map(p => `${name(p.actor)} ${said(p).toLowerCase()}`).join(', ') || (st !== f.street || done ? 'no betting' : ''))))]));
+    plan();
+  }
+  clearTimeout(timer);
+  if (!G.hand && champion() >= 0) G = newGame();
+  if (G.hand) setTimeout(draw, 0); else next().then(draw);
+  return [el('h1', {}, 'Watch the bots play'), el('p', { cls: 'soft' }, 'Six bots start with 2,000 points each. Blinds are 4 and 8. The last bot with points wins.'), el('div', { cls: 'row gap' }, play, one, some, all, speed, restart), err, box];
 }
 route();
 </script>
