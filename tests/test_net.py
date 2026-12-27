@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import importlib.util
 import json
 import random
@@ -7,11 +9,12 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qs, urlparse
 
-from poke import net, practice, tables, watch, web
+from poke import google, net, practice, tables, watch, web
 from tests.test_practice import FOES
 
 spec = importlib.util.spec_from_file_location("example_bot", net.EXAMPLE)
@@ -19,7 +22,7 @@ example = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(example)
 
 
-class Net(unittest.TestCase):
+class Site(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -37,6 +40,7 @@ class Net(unittest.TestCase):
         self.table.pause = 0
         self.passed = passed
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.server.google = net.SignIns(self.url)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.lobby.start()
         self.addCleanup(self.server.server_close)
@@ -70,6 +74,8 @@ class Net(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
+
+class Net(Site):
     def test_a_view_hides_everything_a_player_cannot_see(self):
         """Changing every card a bot can't see must not change what it is told."""
         checked = 0
@@ -386,6 +392,148 @@ class Net(unittest.TestCase):
             tables.invite("DEE")
         tables.remove("dee")
         self.assertEqual(self.call("/api/me", {}, key)[0], 401)
+
+
+
+class Quiet(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None
+
+
+class Browser:
+    """Keeps cookies and doesn't follow redirects."""
+
+    def __init__(self, url):
+        self.url, self.jar, self.open = url, {}, urllib.request.build_opener(Quiet).open
+
+    def __call__(self, path, body=None, key=None):
+        headers = {"Content-Type": "application/json", "Cookie": "; ".join(f"{k}={v}" for k, v in self.jar.items() if v)}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        try:
+            r = self.open(urllib.request.Request(self.url + path, None if body is None else json.dumps(body).encode(), headers), timeout=20)
+        except urllib.error.HTTPError as e:
+            r = e
+        for c in r.headers.get_all("Set-Cookie") or []:
+            name, _, value = c.partition(";")[0].partition("=")
+            assert "HttpOnly" in c and "SameSite=Lax" in c
+            self.jar[name] = value
+        raw = r.read().decode()
+        return r.code, json.loads(raw) if path.startswith("/api") else raw
+
+
+class GoogleSignIn(Site):
+    """The whole sign-in against a stand-in for Google."""
+
+    def setUp(self):
+        super().setUp()
+        case = self
+        self.codes, self.change = {}, {}
+
+        class Fake(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()).items()}
+                asked, sub = case.codes.pop(form["code"], (None, None))
+                proof = base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest()).decode().rstrip("=")
+                good = asked and proof == asked["code_challenge"] and form["client_secret"] == "shh" and form["redirect_uri"] == asked["redirect_uri"]
+                claims = {"iss": "https://accounts.google.com", "aud": "me.apps", "sub": sub, "exp": time.time() + 600,
+                          "nonce": asked and asked["nonce"], **case.change}
+                body = json.dumps({"id_token": "x." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".x"}).encode()
+                self.send_response(200 if good else 400)
+                self.end_headers()
+                self.wfile.write(body if good else b"{}")
+
+        fake = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
+        self.addCleanup(fake.server_close)
+        self.addCleanup(fake.shutdown)
+        patch = mock.patch.object(google, "TOKEN", f"http://127.0.0.1:{fake.server_address[1]}/")
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.open()
+
+    def turn_on(self):
+        path = tables.HOME.parent / "client.json"
+        path.write_text(json.dumps({"web": {"client_id": "me.apps", "client_secret": "shh"}}))
+        self.assertEqual(net.manage("google", str(path)), 0)
+
+    def go(self, browser, sub, key=None):
+        """Press the button and agree at Google; returns the path Google sends the browser back to."""
+        code, got = browser("/api/google", {}, key)
+        self.assertEqual(code, 200, got)
+        asked = {k: v[0] for k, v in parse_qs(urlparse(got["url"]).query).items()}
+        self.assertEqual((asked["scope"], asked["code_challenge_method"]), ("openid", "S256"))
+        self.codes[f"code-{sub}"] = asked, sub
+        return f"/google/callback?state={asked['state']}&code=code-{sub}"
+
+    def sign_in(self, sub, key=None):
+        browser = Browser(self.url)
+        self.assertEqual(browser(self.go(browser, sub, key))[0], 303)
+        return browser
+
+    def test_sign_in_play_and_sign_out(self):
+        self.assertFalse(Browser(self.url)("/api/config")[1]["google"])
+        self.assertEqual(Browser(self.url)("/api/google", {})[0], 400)  # not set up
+        self.turn_on()
+        a = self.sign_in("111")
+        self.assertEqual(a("/api/config")[1], {"google": True, "signed_in": True})
+        self.assertEqual(a("/api/me", {})[1], {"kind": "person", "name": None, "table": None, "testing": False})
+        self.assertEqual(a("/api/name", {"name": "Gil"})[1]["name"], "Gil")
+        self.assertEqual(a("/api/join", {})[1]["table"], "mixed")
+        self.until(lambda: a("/api/game", {"since": 0, "wait": 1})[1]["turn"])
+        self.assertEqual(self.sign_in("111")("/api/me", {})[1]["name"], "Gil")  # the same account elsewhere
+        self.assertIsNone(self.sign_in("222")("/api/me", {})[1]["name"])  # another account is another player
+        with mock.patch.object(self.server, "lobby", tables.Lobby()):
+            self.assertEqual(a("/api/me", {})[1]["name"], "Gil")  # still signed in after a restart
+        old = dict(a.jar)
+        a("/api/signout", {})
+        self.assertEqual(a("/api/me", {})[0], 401)
+        a.jar = old
+        self.assertEqual(a("/api/me", {})[0], 401)  # the old cookie is dead, not only deleted
+        saved = "".join(p.read_text() for p in tables.HOME.rglob("*") if p.is_file())
+        self.assertFalse(any(x in saved for x in old.values() if x))
+
+    def test_a_link_and_google_are_the_same_player(self):
+        self.turn_on()
+        key = self.person("Hal")
+        a = self.sign_in("333", key)
+        self.assertEqual(a("/api/me", {})[1]["name"], "Hal")
+        self.assertEqual(self.call("/api/me", {}, key)[1]["name"], "Hal")  # the link still works
+        self.assertIsNone(self.sign_in("444", key)("/api/me", {})[1]["name"])  # a second account can't take it over
+        robot = self.bot("Hex")
+        self.assertIsNone(self.sign_in("555", robot)("/api/me", {})[1]["name"])  # nor a bot
+
+    def test_removed_players_stay_out(self):
+        self.turn_on()
+        a = self.sign_in("666")
+        a("/api/name", {"name": "Ike"})
+        tables.remove("ike")
+        self.assertEqual(a("/api/me", {})[0], 401)
+        b = Browser(self.url)
+        code, page = b(self.go(b, "666"))
+        self.assertEqual(code, 400)
+        self.assertIn("has removed this account", page)
+
+    def test_forged_and_reused_sign_ins(self):
+        self.turn_on()
+        a, b = Browser(self.url), Browser(self.url)
+        back = self.go(a, "777")
+        self.assertEqual(b(back)[0], 400)  # finished in another browser
+        self.assertEqual(a(back.replace("state=", "state=x"))[0], 400)
+        self.assertEqual(a(back)[0], 400)  # one try each
+        back = self.go(a, "777")
+        self.assertEqual(a(back)[0], 303)
+        self.assertEqual(a(back)[0], 400)  # used twice
+        self.assertEqual(a("/google/callback?error=access_denied")[0], 400)
+        for change in ({"aud": "someone.else"}, {"iss": "https://evil.example"}, {"nonce": "x"}, {"exp": time.time() - 5}, {"sub": ""}):
+            c, self.change = Browser(self.url), change
+            self.assertEqual(c(self.go(c, "888"))[0], 400, change)
+            self.assertFalse(c("/api/config")[1]["signed_in"])
+        self.assertIn("__Host-", net.SignIns("https://a.example:8443").session)
+        self.assertIn("; Secure", net.SignIns("https://a.example:8443").cookie("x", "y", 1))
 
 
 if __name__ == "__main__":

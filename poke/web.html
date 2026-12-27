@@ -595,7 +595,11 @@ const NET = false;  // the server sets this to true on the network's own address
 let myKey = null;
 try { myKey = localStorage.pokeKey || null; } catch { /* private window */ }
 const holdKey = k => { myKey = k; try { if (k) localStorage.pokeKey = k; else delete localStorage.pokeKey; } catch { /* private window */ } };
-const asMe = (path, body = {}) => api(path, body, myKey);
+const asMe = (path, body = {}) => api(path, body, viaGoogle ? null : myKey);
+let viaGoogle = false, google = false;  // signed in with Google (a cookie this script can't read); is it set up
+const account = async () => { const c = await api('config'); viaGoogle = c.signed_in; google = c.google; };
+const signIn = async () => { location.href = (await api('google', {}, viaGoogle ? null : myKey)).url; };
+const signOut = async () => { await api('signout', {}); holdKey(null); viaGoogle = false; route(); };
 
 const tag = kind => el('span', { cls: `tag ${kind}` }, kind === 'person' ? 'Person' : 'Bot');
 
@@ -632,33 +636,36 @@ async function showHistory() {
   }
   const other = el('input', { type: 'password', autocomplete: 'off', style: 'width:16rem' }), go = () => { if (other.value.trim()) open(other.value.trim()); };
   other.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-  if (myKey) await open(myKey);
+  await account();
+  if (viaGoogle || myKey) await open(viaGoogle ? null : myKey);
   return [el('h1', {}, 'History'), el('p', { cls: 'soft' }, 'Only you can see your history here. It has your cards, the public cards, every move and who was a person or a bot. At the mixed table, other players’ folded cards are never included.'),
-    !myKey && el('p', {}, 'To see your hands, open your invite link first.'), err, box,
+    !viaGoogle && !myKey && el('p', {}, 'To see your hands, sign in on the Play page first.'), err, box,
     el('details', { cls: 'gap', style: 'margin-top:1.5rem' }, el('summary', {}, 'See a bot’s history'), el('div', { cls: 'row gap', style: 'align-items:end' }, field('The bot’s key', other), btn('Show', go)))];
 }
 
 const showStart = () => {
   const door = (title, text, name, page) => el('div', { cls: 'panel' }, el('h2', { style: 'margin-top:0' }, title), el('p', {}, text), el('div', { cls: 'gap' }, btn(name, () => { location.hash = page; }, { cls: 'go' })));
   return [el('h1', {}, 'Play poker with people and bots'), el('p', { cls: 'soft' }, 'Six players, blinds 4 and 8, and 2,000 points to start. Points have no value.'),
-    el('div', { cls: 'dec gap' }, door('Play', myKey ? 'Take a chair at the mixed table with people and bots.' : 'Take a chair at the mixed table with people and bots. You need an invite link from the owner.', 'Play', 'play'),
+    el('div', { cls: 'dec gap' }, door('Play', 'Take a chair at the mixed table with people and bots. Sign in, or use an invite link from the owner.', 'Play', 'play'),
       door('Add a bot', 'Connect a program that plays by itself. You need a key from the owner.', 'Add a bot', 'bot'), door('Watch', 'See bots play each other, with all cards shown after each hand.', 'Watch', 'watch'))];
 };
 
 async function showSeat() {
   const here = () => location.hash === '#play', err = el('p', { cls: 'bad', role: 'alert' }), top = el('div', { cls: 'row gap' }), note = el('p', { role: 'status', style: 'min-height:1.5rem' }), box = el('div', {}), acts = el('div', {}), clock = el('b', { cls: 'num' });
+  await account();
   let me = null, joined = false, since = 0, game = null, turnId = null, ends = 0, sending = false;
-  const tell = e => { err.textContent = e.message; if (e.status === 401) { holdKey(null); me = null; joined = false; controls(); } };
+  const tell = e => { err.textContent = e.message; if (e.status === 401) { if (!viaGoogle) holdKey(null); viaGoogle = false; me = null; joined = false; controls(); } };
   const send = async (path, body) => {
     if (sending) return;
     sending = true; err.textContent = '';
     try { return await asMe(path, body) || true; } catch (e) { tell(e); } finally { sending = false; }
   };
-  if (myKey) { try { me = await asMe('me'); joined = me.table === 'mixed'; } catch (e) { tell(e); } }
+  if (myKey || viaGoogle) { try { me = await asMe('me'); joined = me.table === 'mixed'; } catch (e) { tell(e); } }
   const sit = async () => { const r = await send('join', { table: 'mixed' }); if (r) { joined = true; since = 0; controls(); } };
   const leave = async () => { if (await send('leave')) { joined = false; game = null; turnId = null; acts.replaceChildren(); since = 0; controls(); } };
   function controls() {
-    if (!me) { top.replaceChildren(el('p', {}, myKey ? 'Connecting…' : 'To play, open the invite link the owner sent you. Without one, you can watch.')); return; }
+    const enter = google && !viaGoogle && btn(me ? 'Add Google sign-in' : 'Sign in with Google', () => signIn().catch(tell), { cls: me ? null : 'go' });
+    if (!me) { top.replaceChildren(...clean([enter, el('p', {}, google ? 'Or open the invite link the owner sent you. You can also just watch.' : 'To play, open the invite link the owner sent you. Without one, you can watch.')])); return; }
     if (me.kind === 'bot') { top.replaceChildren(el('p', {}, 'This key is for a bot. Use it with bot.py.')); return; }
     if (!me.name) {
       const input = el('input', { maxlength: 20, autocomplete: 'nickname' });
@@ -667,7 +674,7 @@ async function showSeat() {
       top.replaceChildren(el('div', { cls: 'row', style: 'align-items:end' }, field('Choose a name (you can’t change it later)', input), btn('Sit down', go, { cls: 'go' })));
       return;
     }
-    top.replaceChildren(...clean([el('span', {}, 'You are ', el('b', {}, me.name)), !joined && btn('Sit down', sit, { cls: 'go' }), joined && game?.idle && btn('I’m back', () => send('back'), { cls: 'go' }), joined && btn('Leave the table', leave)]));
+    top.replaceChildren(...clean([el('span', {}, 'You are ', el('b', {}, me.name)), !joined && btn('Sit down', sit, { cls: 'go' }), joined && game?.idle && btn('I’m back', () => send('back'), { cls: 'go' }), joined && btn('Leave the table', leave), !joined && enter, !joined && viaGoogle && btn('Sign out', () => signOut().catch(tell))]));
   }
   // The buttons are made once per turn, so a redraw never moves them under your finger.
   function decide(t) {

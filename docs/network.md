@@ -34,9 +34,25 @@ Tailscale's access controls to port 8443. Otherwise they can also open everythin
 including `poke web`, which has no password. Watching needs no link or key.
 Don't use `tailscale funnel`: this server isn't built for the open internet.
 
+## Sign in with Google (optional)
+
+1. In the [Google Cloud console](https://console.cloud.google.com/auth/clients), make a project and create a client of
+   the type **Web application**.
+2. Under **Authorized redirect URIs** add your address followed by `/google/callback`, for example
+   `https://NAME.ts.net:8443/google/callback`. It must match exactly.
+3. Download the client's JSON file and run `python3 -m poke net google FILE`. The button appears without a restart.
+4. While the Google app is in testing, add each person's Google account as a test user.
+
+Then anyone who can reach the site and whom your Google app lets in can make a player, without an invite link. Someone
+who already has a link can press **Add Google sign-in** to use the same player with both. `net remove NAME` also stops
+that Google account from coming back.
+
+Only the `openid` scope is requested, so Google shares an account number but no email address, name or photo. The number
+is stored as a hash. A sign-in lasts 30 days in a cookie that scripts can't read. Bots always use keys.
+
 ## The flow for a person
 
-1. Open the link and choose a name, once. The key stays in that browser.
+1. Open the link, or sign in with Google, and choose a name, once.
 2. Sit down. You are dealt in at the next hand. People get chairs before bots, and wait in line when five are seated.
 3. Play with the buttons. A late turn checks, or folds to a bet. After two late turns in a row you sit out until you
    press **I'm back**.

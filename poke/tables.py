@@ -19,6 +19,7 @@ START, BIG = watch.START, watch.BIG
 HOUSE = watch.CHAIRS  # our model always plays; the others fill what guests leave empty
 SECONDS, LATE, GONE, STAY = 5, 3, 60, 60  # bots: per decision; late in a row; silent before leaving; hands per seating
 THINK, AWAY, HOLD = 30, 12, 120  # people: per decision; silent before they count as away; how long the seat is kept
+STAYS = 30 * 86400  # seconds a Google sign-in lasts
 TEST = 20  # hands a new bot plays first
 LOG = 50_000_000  # bytes of finished bot hands kept per file; there are at most two files
 PAST = 5_000_000  # the same for each guest's own history
@@ -58,8 +59,8 @@ def hash_(key):
 def check_name(name):
     if not NAME.fullmatch(name):
         raise Problem("Use up to 20 letters, digits, spaces, - or _, starting with a letter or digit.")
-    links = read(HOME / "links.json")
-    people = [n for k, n in read(HOME / "names.json").items() if k in links]
+    invited = {*read(HOME / "links.json"), *read(HOME / "google.json").values()}
+    people = [n for k, n in read(HOME / "names.json").items() if k in invited]
     taken = [*read(HOME / "bots.json").values(), *people, *(n for n, _ in HOUSE)]
     if name.lower() in [t.lower() for t in taken]:
         raise Problem("That name is taken.")
@@ -88,13 +89,18 @@ def link(note):
 
 def remove(name):
     """Take back a bot's key or a person's link, by bot name, note or chosen name."""
-    names, found = read(HOME / "names.json"), False
+    names, found, gone = read(HOME / "names.json"), False, set()
     for file in ("bots.json", "links.json"):
         kept = read(HOME / file)
         left = {k: n for k, n in kept.items() if name.lower() not in (n.lower(), names.get(k, "").lower())}
         if left != kept:
-            found = True
+            found, gone = True, gone | (set(kept) - set(left))
             write(HOME / file, left)
+    accounts = read(HOME / "google.json")
+    gone |= {k for k in accounts.values() if k and names.get(k, "").lower() == name.lower()}
+    if gone & set(accounts.values()):
+        found = True
+        write(HOME / "google.json", {g: None if k in gone else k for g, k in accounts.items()})  # None: may not return
     if not found:
         raise Problem("Nobody with that name was invited.")
 
@@ -578,7 +584,7 @@ class Lobby:
 
     def __init__(self, seconds=SECONDS, **room):
         self.lock, self.seconds, self.keys, self.stamp = threading.RLock(), seconds, {}, None
-        self.names, self.passed = read(HOME / "names.json"), read(HOME / "passed.json")
+        self.names, self.passed, self.sessions = read(HOME / "names.json"), read(HOME / "passed.json"), read(HOME / "sessions.json")
         self.failed, self.trials, self.wanted = {}, {}, {}
         allowed = lambda who: who in self.keys
         self.tables = {"bots": Table(seconds, allowed=allowed), "mixed": Room(seconds, allowed=allowed, **room)}
@@ -593,17 +599,45 @@ class Lobby:
         for t in tables:
             t.stop()
 
-    def who(self, key):
-        """The key's hash. Files are read again when an invitation changes."""
+    def who(self, key, session=""):
+        """The guest's id, from a key or a Google sign-in. Files are read again when an invitation changes."""
         with self.lock:
-            stamp = [p.exists() and p.stat().st_mtime_ns for p in (HOME / "bots.json", HOME / "links.json")]
+            files = [HOME / f for f in ("bots.json", "links.json", "google.json")]
+            stamp = [p.exists() and p.stat().st_mtime_ns for p in files]
             if stamp != self.stamp:
-                self.keys = {**{k: "person" for k in read(HOME / "links.json")}, **{k: "bot" for k in read(HOME / "bots.json")}}
-                self.bots, self.stamp = read(HOME / "bots.json"), stamp
-            found = hash_(key)
+                self.bots, links, accounts = map(read, files)
+                self.keys = {**{k: "person" for k in [*links, *accounts.values()] if k}, **{k: "bot" for k in self.bots}}
+                self.stamp = stamp
+            found = hash_(key) if key else None
+            if not key and session:
+                found, ends = self.sessions.get(hash_(session), (None, 0))
+                found = found if ends > time.time() else None
             if found not in self.keys:
                 raise Refused
             return found
+
+    def sign_in(self, account, guest=None):
+        """A session for this Google account. The first time, it is tied to `guest` (from a link) or to a new player."""
+        with self.lock:
+            account, accounts = hash_(f"google {account}"), read(HOME / "google.json")
+            if account in accounts and not accounts[account]:
+                raise Problem("The owner of this table has removed this account.")
+            if account not in accounts:
+                if guest in accounts.values():
+                    guest = None  # that player already belongs to another Google account
+                accounts[account] = guest or hash_(secrets.token_hex(32))
+                write(HOME / "google.json", accounts)
+            session, now = secrets.token_urlsafe(32), time.time()
+            self.sessions = {k: s for k, s in self.sessions.items() if s[1] > now}
+            self.sessions[hash_(session)] = [accounts[account], int(now + STAYS)]
+            write(HOME / "sessions.json", self.sessions)
+            return session
+
+    def sign_out(self, session):
+        with self.lock:
+            if self.sessions.pop(hash_(session), None):
+                write(HOME / "sessions.json", self.sessions)
+        return {"ok": True}
 
     def person(self, who):
         return self.keys[who] == "person"
